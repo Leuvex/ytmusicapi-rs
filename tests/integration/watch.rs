@@ -10,6 +10,10 @@ use super::*;
 #[tokio::test]
 async fn radio_follows_radio_tokens_and_skips_unplayable_items() {
     let row = json!({"playlistPanelVideoRenderer":{"videoId":"A","title":{"runs":[{"text":"Track"}]},
+        "menu":{"menuRenderer":{"items":[
+            {"toggleMenuServiceItemRenderer":{"defaultServiceEndpoint":{"likeEndpoint":{"status":"FUTURE"}}}},
+            {"toggleMenuServiceItemRenderer":{"defaultServiceEndpoint":{"likeEndpoint":{"status":"INDIFFERENT"}}}}
+        ]}},
         "navigationEndpoint":{"watchEndpoint":{"playlistId":"PLx"}}}});
     let panel = json!({"contents":[row,{"playlistPanelVideoRenderer":{"unplayableText":{}}}],
         "continuations":[{"nextRadioContinuationData":{"continuation":"next"}}]});
@@ -36,6 +40,7 @@ async fn radio_follows_radio_tokens_and_skips_unplayable_items() {
         .await
         .unwrap();
     assert_eq!(out.related.as_deref(), Some("other"));
+    assert_eq!(out.tracks[0].like_status(), Some(Rating::Like));
     assert_eq!(out.tracks.len(), 2);
     yt.get_watch_playlist(WatchOptions {
         playlist_id: Some("VLPLx"),

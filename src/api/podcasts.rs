@@ -57,9 +57,8 @@ impl YTMusic {
         let body = json!({"browseId":format!("MPSP{id}")});
         let response = self.post("browse", &body, None).await?;
         let (mut out, header, second) = podcast_page(&response)?;
-        out["description"] = header["description"]["musicDescriptionShelfRenderer"]["description"]
-            ["runs"][0]["text"]
-            .clone();
+        out["description"] =
+            text(&header["description"]["musicDescriptionShelfRenderer"]["description"]).into();
         out["saved"] = header["buttons"][1]["toggleButtonRenderer"]["isToggled"].clone();
         let shelf = &second["musicShelfRenderer"];
         let mut results = episodes(contents(shelf)?)?;
@@ -106,9 +105,8 @@ impl YTMusic {
                 ["thumbnails"]
                 .clone();
         }
-        out["description"] = header["description"]["musicDescriptionShelfRenderer"]["description"]
-            ["runs"][0]["text"]
-            .clone();
+        out["description"] =
+            text(&header["description"]["musicDescriptionShelfRenderer"]["description"]).into();
         out["year"] = header["subtitle"]["runs"][2]["text"].clone();
         let shelf = &page["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]
             ["contents"][0]["musicShelfRenderer"];

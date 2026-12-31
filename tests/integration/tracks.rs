@@ -46,7 +46,7 @@ async fn timed_and_plain_text_do_not_share_mutable_context() {
     };
     let first = timed(json!([line]));
     let missing = timed(json!([line,{"lyricLine":"test2"}]));
-    let plain = r#"{"contents":{"sectionListRenderer":{"contents":[{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"example"}]}}}]}}}"#;
+    let plain = r#"{"contents":{"sectionListRenderer":{"contents":[{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"ex"},{"text":"ample"}]}}}]}}}"#;
     let (yt, server) = mock(&[&first, &missing, plain, "{}"]).await;
     let result = yt.get_lyrics("id", true).await.unwrap().unwrap();
     let Lyrics::Timed { lines, .. } = result else {
@@ -92,6 +92,24 @@ async fn mobile_lyrics_do_not_send_or_expire_the_browser_session() {
 }
 
 #[tokio::test]
+async fn related_text_joins_runs_and_keeps_whitespace() {
+    let data = json!({"contents":{"sectionListRenderer":{"contents":[
+        {"musicDescriptionShelfRenderer":{"description":{"runs":[
+            {"text":"Первая "},{"text":"строка\n"},{"text":"Вторая."}
+        ]}}},
+        {"musicDescriptionShelfRenderer":{"description":{"simpleText":"Дальше"}}}
+    ]}}})
+    .to_string();
+    let (yt, server) = mock(&[&data]).await;
+    let sections = yt.get_song_related("related").await.unwrap();
+    assert!(
+        matches!(&sections[0].contents, SectionContents::Text(s) if s == "Первая строка\nВторая.")
+    );
+    assert!(matches!(&sections[1].contents, SectionContents::Text(s) if s == "Дальше"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn credits_and_related_sections() {
     let section = |title: &str| {
         json!({"dismissableDialogContentSectionRenderer":{
@@ -133,6 +151,7 @@ async fn reliability_player_distinguishes_unavailable_missing_and_wrong_tracks()
     .await;
     let data = yt.get_song("v", Some(1)).await.unwrap();
     assert_eq!(data.status, "UNPLAYABLE");
+    assert_eq!(data.status(), Playability::Unplayable);
     assert_eq!(data.video_id, None);
     for _ in 0..2 {
         assert!(matches!(
@@ -141,4 +160,124 @@ async fn reliability_player_distinguishes_unavailable_missing_and_wrong_tracks()
         ));
     }
     assert_eq!(server.await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn song_metadata_keeps_zero_and_falls_back_to_the_player_format() {
+    let full = json!({
+        "playabilityStatus":{"status":"OK"},
+        "videoDetails":{"videoId":"v","lengthSeconds":"17","viewCount":"0",
+            "keywords":["one",null,"two"],"shortDescription":"Text",
+            "isLive":false,"isLiveContent":true,"isPrivate":true,
+            "thumbnail":{"thumbnails":[{"url":"pic","width":90,"future":42}]}},
+        "microformat":{"microformatDataRenderer":{"category":"Music","tags":["live"],
+            "uploadDate":"2026-01-01","publishDate":"2026-01-02","viewCount":5,
+            "unlisted":false,"isFamilySafe":true}}
+    })
+    .to_string();
+    let fallback = json!({
+        "playabilityStatus":{"status":"OK"},
+        "videoDetails":{"videoId":"v","viewCount":"18446744073709551616"},
+        "microformat":{"playerMicroformatRenderer":{"viewCount":123,
+            "description":{"runs":[{"text":"A "},{"text":"B"}]},"isUnlisted":true,
+            "thumbnail":{"thumbnails":[{"url":"backup"}]}}}
+    })
+    .to_string();
+    let blocked = r#"{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Unavailable"}}"#;
+    let (yt, server) = mock(&[&full, &fallback, blocked]).await;
+    let song = yt.get_song("v", None).await.unwrap();
+    assert_eq!(song.duration_seconds, Some(17));
+    let meta = song.metadata();
+    assert_eq!(meta.view_count, Some(0));
+    assert_eq!(meta.keywords, ["one", "two"]);
+    assert_eq!(meta.tags, ["live"]);
+    assert_eq!(meta.category.as_deref(), Some("Music"));
+    assert_eq!(meta.upload_date.as_deref(), Some("2026-01-01"));
+    assert_eq!(meta.publish_date.as_deref(), Some("2026-01-02"));
+    assert_eq!(meta.description.as_deref(), Some("Text"));
+    assert_eq!(meta.thumbnails[0].extra["future"], 42);
+    assert_eq!(meta.is_live, Some(false));
+    assert_eq!(meta.is_live_content, Some(true));
+    assert_eq!(meta.is_private, Some(true));
+    assert_eq!(meta.is_unlisted, Some(false));
+    assert_eq!(meta.is_family_safe, Some(true));
+    let meta = yt.get_song("v", None).await.unwrap().metadata();
+    assert_eq!(meta.view_count, Some(123));
+    assert_eq!(meta.description.as_deref(), Some("A B"));
+    assert_eq!(meta.thumbnails[0].url.as_deref(), Some("backup"));
+    assert_eq!(meta.is_unlisted, Some(true));
+    let meta = yt.get_song("v", None).await.unwrap().metadata();
+    assert_eq!(meta.view_count, None);
+    assert_eq!(meta.reason.as_deref(), Some("Unavailable"));
+    assert!(meta.keywords.is_empty() && meta.tags.is_empty());
+    server.await.unwrap();
+}
+
+#[test]
+fn response_codes_keep_unknown_values_distinct_from_missing_fields() {
+    let track = Track {
+        like_status: Some("FUTURE".into()),
+        video_type: Some("MUSIC_VIDEO_TYPE_UGC".into()),
+        trend: Some("neutral".into()),
+        ..Default::default()
+    };
+    assert_eq!(track.like_status(), Some(Rating::Unknown("FUTURE".into())));
+    assert_eq!(track.video_type(), Some(VideoType::UserVideo));
+    assert_eq!(track.trend(), Some(ChartTrend::Neutral));
+    assert_eq!(Track::default().like_status(), None);
+    let artist = Artist {
+        kind: Some("channel".into()),
+        trend: Some("up".into()),
+        ..Default::default()
+    };
+    assert_eq!(artist.kind(), Some(ArtistKind::Channel));
+    assert_eq!(artist.trend(), Some(ChartTrend::Up));
+    let album = Album {
+        kind: Some("Мини-альбом".into()),
+        like_status: Some("INDIFFERENT".into()),
+        ..Default::default()
+    };
+    assert_eq!(album.kind(), Some(AlbumKind::Ep));
+    assert_eq!(album.like_status(), Some(Rating::Indifferent));
+    let list = Playlist {
+        privacy: Some("FRIENDS".into()),
+        ..Default::default()
+    };
+    assert_eq!(list.privacy(), Some(Visibility::Unknown("FRIENDS".into())));
+    let episode = EpisodeSummary {
+        video_type: Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE".into()),
+        ..Default::default()
+    };
+    assert_eq!(episode.video_type(), Some(VideoType::PodcastEpisode));
+    assert_eq!(Change::from(json!({})).status(), None);
+    assert_eq!(
+        Change::from(json!({"status":"DENIED"})).status(),
+        Some(ChangeStatus::Denied)
+    );
+    assert_eq!(
+        Change::from(json!({"status":"STATUS_FAILED"})).status(),
+        Some(ChangeStatus::Failed)
+    );
+}
+
+#[tokio::test]
+async fn future_codes_survive_player_and_playlist_responses() {
+    let (yt, server) = signed(&[
+        r#"{"playabilityStatus":{"status":"FUTURE_PLAYER"}}"#,
+        r#"{"status":"FUTURE_EDIT","extra":42}"#,
+    ])
+    .await;
+    let song = yt.get_song("v", None).await.unwrap();
+    assert_eq!(song.status(), Playability::Unknown("FUTURE_PLAYER".into()));
+    let edit = yt
+        .add_playlist_items("PL", &["v"], None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        edit.status(),
+        Some(ChangeStatus::Unknown("FUTURE_EDIT".into()))
+    );
+    assert_eq!(edit.raw["extra"], 42);
+    assert!(edit.added.is_empty());
+    assert_eq!(server.await.unwrap().len(), 2);
 }

@@ -28,6 +28,6 @@ pub use playlists::{
     PrivacyStatus,
 };
 pub use search::{Filter, Scope, SearchOptions};
-pub use tracks::LikeStatus;
+pub use tracks::{LikeStatus, SongMetadata};
 pub use uploads::UploadResult;
 pub use watch::{RadioFilter, RadioQueue, WatchOptions};

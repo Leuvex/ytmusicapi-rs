@@ -1,7 +1,7 @@
 //! Owned items returned by search, feeds, albums, playlists and playback.
 // SPDX-License-Identifier: MIT
 
-use crate::{Error, Result};
+use crate::{Error, Result, VideoType};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -68,10 +68,10 @@ impl Card {
     }
 
     pub(crate) fn media(track: Track, raw: &Value) -> Self {
-        match track.video_type.as_deref() {
-            Some("MUSIC_VIDEO_TYPE_ATV") => Self::Song(track),
-            Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC") => Self::Video(track),
-            Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE") => Self::Episode(EpisodeSummary {
+        match track.video_type() {
+            Some(VideoType::Audio) => Self::Song(track),
+            Some(VideoType::OfficialVideo | VideoType::UserVideo) => Self::Video(track),
+            Some(VideoType::PodcastEpisode) => Self::Episode(EpisodeSummary {
                 title: track.title,
                 video_id: track.video_id,
                 browse_id: track.browse_id,

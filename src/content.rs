@@ -116,6 +116,15 @@ pub(crate) fn play(v: &Value) -> &Value {
     &v["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]["playNavigationEndpoint"]
 }
 
+// A toggle describes the next action. An unfamiliar action cannot establish the current rating.
+pub(crate) fn rating_before_toggle(action: &Value) -> Option<&'static str> {
+    match action["likeEndpoint"]["status"].as_str()? {
+        "LIKE" => Some("INDIFFERENT"),
+        "INDIFFERENT" => Some("LIKE"),
+        _ => None,
+    }
+}
+
 pub(crate) fn video_type(endpoint: &Value) -> &Value {
     &endpoint["watchEndpoint"]["watchEndpointMusicSupportedConfigs"]["watchEndpointMusicConfig"]["musicVideoType"]
 }
@@ -285,7 +294,7 @@ pub(crate) fn episode(v: &Value) -> Result<Value> {
     }
     Ok(
         json!({"index":tap["watchEndpoint"]["index"],"title":title(v)["text"],
-        "description":v["description"]["runs"][0]["text"],
+        "description":text(&v["description"]),
         "duration":v["playbackProgress"]["musicPlaybackProgressRenderer"]["durationText"]["runs"][1]["text"],
         "videoId":tap["watchEndpoint"]["videoId"],"browseId":tile_browse_id(v),
         "videoType":video_type(tap),"date":v["subtitle"]["runs"][0]["text"],"thumbnails":thumbnails(v)}),
@@ -436,13 +445,8 @@ pub(crate) fn mixed(rows: &[Value]) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
     for row in rows {
         let (heading, contents) = if let Some(v) = row.get("musicDescriptionShelfRenderer") {
-            let text = v["description"]["runs"][0]["text"]
-                .as_str()
-                .ok_or(Error::Format("description.text"))?;
-            (
-                &v["header"]["runs"][0]["text"],
-                SectionContents::Text(text.to_owned()),
-            )
+            let text = text(&v["description"]).ok_or(Error::Format("description.text"))?;
+            (&v["header"]["runs"][0]["text"], SectionContents::Text(text))
         } else if let Some(grid) = row.get("gridRenderer") {
             let items = grid["items"]
                 .as_array()

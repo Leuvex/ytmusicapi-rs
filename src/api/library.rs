@@ -343,7 +343,7 @@ pub(super) fn artists(items: &[Value]) -> Result<Vec<Artist>> {
                 kind: match page_type(v) {
                     Some("MUSIC_PAGE_TYPE_USER_CHANNEL") => Some("channel".into()),
                     Some("MUSIC_PAGE_TYPE_ARTIST") => Some("artist".into()),
-                    _ => None,
+                    other => other.map(str::to_owned),
                 },
                 subscribers: first_word(&column(v, 1)[0]["text"])
                     .filter(|s| !s.is_empty())

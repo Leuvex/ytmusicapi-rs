@@ -79,6 +79,7 @@ mod error;
 mod http;
 mod locale;
 mod page;
+mod status;
 
 pub use api::*;
 pub use auth::{DeviceCode, OAuthCredentials, Session, setup};
@@ -87,3 +88,4 @@ pub use client::{ClientOptions, YTMusic};
 pub use content::{Section, SectionContents};
 pub use error::{Error, Result};
 pub use page::Pager;
+pub use status::*;

@@ -10,6 +10,7 @@ use super::*;
 #[tokio::test]
 async fn podcast_continuation_and_episode_timestamps() {
     let header = json!({"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Title"}]},
+        "description":{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"A "},{"text":"show"}]}}},
         "buttons":[{},{"toggleButtonRenderer":{"isToggled":true}}]}});
     let page = |second: Value| {
         json!({"contents":{"twoColumnBrowseResultsRenderer":{
@@ -22,7 +23,8 @@ async fn podcast_continuation_and_episode_timestamps() {
         json!({"musicShelfRenderer":{"contents":[],"continuations":[{"nextContinuationData":{"continuation":"episodes"}}]}}),
     );
     let more = json!({"continuationContents":{"musicShelfContinuation":{"contents":[
-        {"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"First"}]}}}
+        {"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"First"}]},
+         "description":{"runs":[{"text":"One "},{"text":"episode"}]}}}
     ]}}})
     .to_string();
     let episode = page(
@@ -33,6 +35,8 @@ async fn podcast_continuation_and_episode_timestamps() {
     let (yt, server) = mock(&[&podcast, &more, &episode]).await;
     let data = yt.get_podcast("PL", None).await.unwrap();
     assert_eq!(data.saved, Some(true));
+    assert_eq!(data.description.as_deref(), Some("A show"));
+    assert_eq!(data.episodes[0].description.as_deref(), Some("One episode"));
     assert_eq!(data.episodes[0].title.as_deref(), Some("First"));
     let episode = yt.get_episode("MPEDx").await.unwrap();
     assert_eq!(episode.description[0].seconds, Some(60));

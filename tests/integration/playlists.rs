@@ -80,6 +80,7 @@ async fn collaborative_playlist_keeps_avatars_votes_and_the_album_after_the_cont
     let vote = song.community_vote_status.as_ref().unwrap();
     assert_eq!(vote.net_vote_value, Some(3));
     assert_eq!(vote.status.as_deref(), Some("UPVOTED"));
+    assert_eq!(vote.status(), Some(VoteStatus::Upvoted));
     server.await.unwrap();
 }
 
@@ -393,6 +394,7 @@ async fn empty_description_and_successful_invite_without_token() {
     };
     let updated = yt.edit_playlist("PL", invite).await.unwrap();
     assert_eq!(updated.status.as_deref(), Some("STATUS_SUCCEEDED"));
+    assert_eq!(updated.status(), Some(ChangeStatus::Succeeded));
     assert!(updated.join_collaboration_token.is_none());
     let calls = server.await.unwrap();
     assert_eq!(

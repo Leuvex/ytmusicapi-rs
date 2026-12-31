@@ -6,7 +6,7 @@
 // The library queries expose entity IDs for deleting individual uploads.
 
 use super::library::{Collection, LibraryOrder};
-use crate::{Album, Artist, Track, cards::parse};
+use crate::{Album, Artist, ChangeStatus, Track, WriteStatus, cards::parse};
 use crate::{
     Error, Result, YTMusic,
     content::*,
@@ -113,16 +113,11 @@ impl YTMusic {
         let mut out = json!({"title":name,"type":subtitle[0]["text"], "thumbnails":h["thumbnail"]["croppedSquareThumbnailRenderer"]["thumbnail"]["thumbnails"],
             "isExplicit":explicit(&h["subtitleBadges"]),"audioPlaylistId":playlist_id(&buttons[0]["buttonRenderer"]["navigationEndpoint"])});
         if let Some(desc) = h.get("description") {
-            out["description"] = desc["runs"][0]["text"].clone();
+            out["description"] = text(desc).into();
         }
         album_summary(&mut out, h);
         if let Some(action) = buttons[1]["buttonRenderer"].get("defaultServiceEndpoint") {
-            out["likeStatus"] = if action["likeEndpoint"]["status"] == "LIKE" {
-                "INDIFFERENT"
-            } else {
-                "LIKE"
-            }
-            .into();
+            out["likeStatus"] = rating_before_toggle(action).into();
         }
         let tracks = uploaded_tracks(contents(
             &section_list(&data)?["contents"][0]["musicShelfRenderer"],
@@ -157,14 +152,24 @@ impl YTMusic {
                 &json!({"entityId":entity}),
             )
             .await?;
-        match result["status"].as_str() {
-            Some("STATUS_SUCCEEDED") => {}
-            Some("STATUS_FAILED" | "STATUS_REJECTED" | "DENIED") => return Err(Error::Rejected),
+        match result["status"].as_str().map(ChangeStatus::from) {
+            Some(ChangeStatus::Succeeded) => {}
+            Some(ChangeStatus::Failed | ChangeStatus::Rejected | ChangeStatus::Denied) => {
+                return Err(Error::Rejected);
+            }
             // This endpoint also acknowledges deletion with an empty payload.
             None if metadata_only(&result) => {}
             _ => return Err(Error::UnknownOutcome),
         }
         Ok(())
+    }
+
+    /// Загружает файл и возвращает итог с кодом HTTP без объекта ответа.
+    pub async fn upload_song_status(&self, path: impl AsRef<Path>) -> Result<WriteStatus> {
+        Ok(match self.upload_song(path).await? {
+            UploadResult::Succeeded => WriteStatus::Accepted(200),
+            UploadResult::Rejected(response) => WriteStatus::failure(response.status()),
+        })
     }
 
     /// Отправляет локальный файл в личную коллекцию через браузерную сессию.

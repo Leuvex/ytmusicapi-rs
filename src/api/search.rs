@@ -6,8 +6,8 @@
 // History suggestions include the feedback token needed to remove them.
 
 use crate::{
-    Album, Artist, Card, EpisodeSummary, Playlist, PodcastSummary, SearchCorrection, SearchResults,
-    Suggestion, TextRun, Track,
+    Album, Artist, Card, EpisodeSummary, Feedback, Playlist, PodcastSummary, SearchCorrection,
+    SearchResults, Suggestion, TextRun, Track,
 };
 use crate::{
     Error, Pager, Result, YTMusic,
@@ -679,6 +679,18 @@ impl YTMusic {
         suggestions: &[Suggestion],
         indices: Option<&[usize]>,
     ) -> Result<bool> {
+        let data = self
+            .remove_search_suggestions_detailed(suggestions, indices)
+            .await?;
+        Ok(data.first().and_then(|item| item.is_processed) == Some(true))
+    }
+
+    /// Возвращает результаты в порядке ответа сервиса. Отсутствие результата не подтверждает удаление.
+    pub async fn remove_search_suggestions_detailed(
+        &self,
+        suggestions: &[Suggestion],
+        indices: Option<&[usize]>,
+    ) -> Result<Vec<Feedback>> {
         if !suggestions.iter().any(|s| s.from_history) {
             return Err(Error::Invalid("no suggestions from history"));
         }
@@ -700,9 +712,8 @@ impl YTMusic {
             );
         }
         if tokens.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
-        let data = self.edit_song_library_status(&tokens).await?;
-        Ok(data.first().and_then(|item| item.is_processed) == Some(true))
+        self.edit_song_library_status(&tokens).await
     }
 }

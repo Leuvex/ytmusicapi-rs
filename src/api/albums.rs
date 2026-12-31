@@ -64,13 +64,12 @@ fn album_page(id: &str, data: &Value) -> Result<Album> {
     let audio_id = buttons
         .iter()
         .find_map(|b| playlist_id(&b["musicPlayButtonRenderer"]["playNavigationEndpoint"]));
-    let liked = buttons.iter().any(|b| {
-        b["toggleButtonRenderer"]["defaultServiceEndpoint"]["likeEndpoint"]["status"]
-            == "INDIFFERENT"
-    });
+    let rating = buttons
+        .iter()
+        .find_map(|b| rating_before_toggle(&b["toggleButtonRenderer"]["defaultServiceEndpoint"]));
     let mut out = json!({"title":name,"type":subtitle[0]["text"],"thumbnails":thumbnails(header),
         "isExplicit":explicit(&header["subtitleBadges"]),"audioPlaylistId":audio_id,
-        "likeStatus":if liked {"LIKE"}else{"INDIFFERENT"}});
+        "likeStatus":rating});
     description(
         &mut out,
         &header["description"]["musicDescriptionShelfRenderer"]["description"]["runs"],

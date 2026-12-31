@@ -45,8 +45,11 @@ async fn explore_keeps_ranks_only_for_top_songs() {
     item["musicResponsiveListItemRenderer"]["customIndexColumn"] = json!({
         "musicCustomIndexColumnRenderer":{"text":{"runs":[{"text":"3"}]},"icon":{"iconType":"ARROW_DROP_DOWN"}}
     });
+    let mut future = item.clone();
+    future["musicResponsiveListItemRenderer"]["customIndexColumn"]["musicCustomIndexColumnRenderer"]
+        ["icon"]["iconType"] = json!("FUTURE_TREND");
     let page = response(json!([
-        carousel("VLPLtop", json!([item])),
+        carousel("VLPLtop", json!([item, future])),
         carousel("VLOLAtrending", json!([item]))
     ]));
     let (yt, server) = mock(&[&page]).await;
@@ -55,7 +58,11 @@ async fn explore_keeps_ranks_only_for_top_songs() {
     assert_eq!(top.playlist, "VLPLtop");
     assert_eq!(top.items[0].video_id.as_deref(), Some("v"));
     assert_eq!(top.items[0].rank.as_deref(), Some("3"));
-    assert_eq!(top.items[0].trend.as_deref(), Some("down"));
+    assert_eq!(top.items[0].trend(), Some(ChartTrend::Down));
+    assert_eq!(
+        top.items[1].trend(),
+        Some(ChartTrend::Unknown("FUTURE_TREND".into()))
+    );
     let trending = explore.trending.unwrap();
     assert_eq!(trending.playlist, "VLOLAtrending");
     assert_eq!(trending.items[0].title.as_deref(), Some("Song"));

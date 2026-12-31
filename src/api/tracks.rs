@@ -6,11 +6,12 @@
 // for timed lines so later calls keep the client's original settings.
 
 use crate::{
-    Change, Credits, LyricLine, Lyrics, MusicRef, SongDetails, cards::parse, content::string,
+    Change, Credits, LyricLine, Lyrics, MusicRef, SongDetails, Thumbnail, cards::parse,
+    content::string,
 };
 use crate::{
     Error, Result, Section, YTMusic,
-    content::{list, mixed, title},
+    content::{images, list, mixed, text, title},
     page::contents,
 };
 use serde_json::{Value, json};
@@ -102,11 +103,10 @@ impl YTMusic {
             });
         }
         let details = &result["videoDetails"];
-        let length = &details["lengthSeconds"];
         Ok(SongDetails {
             video_id: string(&details["videoId"]),
             title: string(&details["title"]),
-            duration_seconds: length.as_u64().or_else(|| length.as_str()?.parse().ok()),
+            duration_seconds: unsigned(&details["lengthSeconds"]),
             author: MusicRef {
                 name: string(&details["author"]),
                 id: string(&details["channelId"]),
@@ -214,13 +214,75 @@ impl YTMusic {
             return Ok(Some(lyrics));
         }
         let shelf = &data["contents"]["sectionListRenderer"]["contents"][0]["musicDescriptionShelfRenderer"];
-        Ok(
-            string(&shelf["description"]["runs"][0]["text"]).map(|text| Lyrics::Plain {
-                text,
-                source: string(&shelf["runs"][0]["text"]),
-            }),
-        )
+        Ok(text(&shelf["description"]).map(|lyrics| Lyrics::Plain {
+            text: lyrics,
+            source: text(shelf),
+        }))
     }
+}
+
+/// Дополнительные сведения о записи без адресов воспроизведения.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct SongMetadata {
+    pub view_count: Option<u64>,
+    pub keywords: Vec<String>,
+    pub tags: Vec<String>,
+    pub category: Option<String>,
+    pub upload_date: Option<String>,
+    pub publish_date: Option<String>,
+    pub description: Option<String>,
+    pub thumbnails: Vec<Thumbnail>,
+    /// Признак эфира в момент ответа (`isLive`).
+    pub is_live: Option<bool>,
+    /// Признак материала трансляции, в том числе завершившейся (`isLiveContent`).
+    pub is_live_content: Option<bool>,
+    pub is_private: Option<bool>,
+    pub is_unlisted: Option<bool>,
+    pub is_family_safe: Option<bool>,
+    pub reason: Option<String>,
+}
+
+impl SongDetails {
+    /// Читает данные без сетевого запроса. Даты сохраняют точность исходного ответа.
+    pub fn metadata(&self) -> SongMetadata {
+        let details = &self.raw["videoDetails"];
+        let format = &self.raw["microformat"];
+        let meta = format
+            .get("microformatDataRenderer")
+            .filter(|v| v.is_object())
+            .unwrap_or(&format["playerMicroformatRenderer"]);
+        let strings = |v: &Value| list(v).iter().filter_map(string).collect();
+        let description = &meta["description"];
+        let mut thumbnails = images(&details["thumbnail"]["thumbnails"]);
+        if thumbnails.is_empty() {
+            thumbnails = images(&meta["thumbnail"]["thumbnails"]);
+        }
+        SongMetadata {
+            view_count: unsigned(&details["viewCount"]).or_else(|| unsigned(&meta["viewCount"])),
+            keywords: strings(&details["keywords"]),
+            tags: strings(&meta["tags"]),
+            category: string(&meta["category"]),
+            upload_date: string(&meta["uploadDate"]),
+            publish_date: string(&meta["publishDate"]),
+            description: string(&details["shortDescription"])
+                .or_else(|| string(description))
+                .or_else(|| text(description)),
+            thumbnails,
+            is_live: details["isLive"].as_bool(),
+            is_live_content: details["isLiveContent"].as_bool(),
+            is_private: details["isPrivate"].as_bool(),
+            is_unlisted: meta["unlisted"]
+                .as_bool()
+                .or_else(|| meta["isUnlisted"].as_bool()),
+            is_family_safe: meta["isFamilySafe"].as_bool(),
+            reason: string(&self.raw["playabilityStatus"]["reason"]),
+        }
+    }
+}
+
+fn unsigned(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
 fn lyric_line(line: &Value) -> Result<&str> {

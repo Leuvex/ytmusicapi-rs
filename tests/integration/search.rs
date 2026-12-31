@@ -906,3 +906,35 @@ async fn upload_search_reads_only_the_uploads_tab_and_uses_the_title_link() {
     assert_eq!(song.artists[0].name.as_deref(), Some("Artist"));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn suggestion_removal_reports_each_feedback_result() {
+    let suggestions = ["a", "b"].map(|token| Suggestion {
+        from_history: true,
+        feedback_token: Some(token.into()),
+        ..Default::default()
+    });
+    let (yt, server) = signed(&[
+        r#"{"feedbackResponses":[{"isProcessed":true},{"isProcessed":false}]}"#,
+        r#"{"feedbackResponses":[{}]}"#,
+    ])
+    .await;
+    let result = yt
+        .remove_search_suggestions_detailed(&suggestions, Some(&[1, 0]))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.iter().map(|r| r.is_processed).collect::<Vec<_>>(),
+        [Some(true), Some(false)]
+    );
+    let missing = yt
+        .remove_search_suggestions_detailed(&suggestions, None)
+        .await
+        .unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].is_processed, None);
+    assert_eq!(
+        server.await.unwrap()[0].1["feedbackTokens"],
+        json!(["b", "a"])
+    );
+}

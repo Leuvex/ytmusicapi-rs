@@ -62,6 +62,7 @@ async fn album_tracks_inherit_the_artist_and_keep_their_position() {
     let (yt, server) = mock(&[&album_page(item)]).await;
     let album = yt.get_album("MPRE123").await.unwrap();
     assert_eq!(album.title.as_deref(), Some("Album"));
+    assert_eq!(album.like_status(), None);
     assert_eq!(album.duration_seconds, Some(123));
     let song = &album.tracks[0];
     assert_eq!(song.title.as_deref(), Some("Song"));

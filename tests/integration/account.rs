@@ -91,7 +91,7 @@ async fn library_lists_orders_and_empty_pages() {
     let lists = grid(json!([{}, tile]));
     let albums = grid(json!([tile]));
     let artists = sections(json!([{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{
-        "navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}},
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"UC1","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"FUTURE_CHANNEL"}}}},
         "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist"}]}}},
         {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"15 songs"}]}}}]
     }}]}}])).to_string();
@@ -123,6 +123,10 @@ async fn library_lists_orders_and_empty_pages() {
     assert_eq!(artists[0].subscribers.as_deref(), Some("15"));
     assert_eq!(artists[0].browse_id.as_deref(), Some("UC1"));
     assert_eq!(artists[0].name.as_deref(), Some("Artist"));
+    assert_eq!(
+        artists[0].kind(),
+        Some(ArtistKind::Unknown("FUTURE_CHANNEL".into()))
+    );
     assert_eq!(
         yt.get_library_subscriptions(None, Some(LibraryOrder::RecentlyAdded))
             .await
@@ -220,7 +224,8 @@ async fn unavailable_playlists_are_distinct_from_malformed_pages() {
 
 #[tokio::test]
 async fn special_playlists_and_episode_list() {
-    let header = json!({"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Mix"}]},"subtitle":{"runs":[{},{},{"text":"2026"}]}}});
+    let header = json!({"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Mix"}]},"subtitle":{"runs":[{},{},{"text":"2026"}]},
+        "description":{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"My "},{"text":"list"}]}}}}});
     let page = |content: Value| {
         json!({"microformat":{"microformatDataRenderer":{"noindex":true}},"contents":{"twoColumnBrowseResultsRenderer":{
             "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[header]}}}}],
@@ -242,13 +247,10 @@ async fn special_playlists_and_episode_list() {
             .unwrap(),
         0
     );
-    assert_eq!(
-        yt.get_episodes_playlist(None).await.unwrap().episodes[0]
-            .title
-            .as_deref()
-            .unwrap(),
-        "Episode"
-    );
+    let list = yt.get_episodes_playlist(None).await.unwrap();
+    assert_eq!(list.episodes[0].title.as_deref(), Some("Episode"));
+    assert_eq!(list.description.as_deref(), Some("My list"));
+    assert_eq!(list.privacy(), Some(Visibility::Public));
     let (guest, public) = mock(&[&episodes]).await;
     assert_eq!(
         guest
@@ -410,7 +412,7 @@ async fn personal_upload_details_and_deletion() {
         json!([{"musicShelfRenderer":{"contents":[song],"continuations":[{"nextContinuationData":{"continuation":"next"}}]}}]),
     );
     data["header"] = json!({"musicDetailHeaderRenderer":{"title":{"runs":[{"text":"Album"}]},
-        "description":{"runs":[{"text":"My record"}]},
+        "description":{"runs":[{"text":"My "},{"text":"record"}]},
         "menu":{"menuRenderer":{"topLevelButtons":[{},{"buttonRenderer":{
             "defaultServiceEndpoint":{"likeEndpoint":{"status":"LIKE"}}
         }}]}},
@@ -471,7 +473,11 @@ async fn personal_upload_details_and_deletion() {
 async fn upload_checks_size_host_and_final_status() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a & b.mp3");
-    let (yt, server) = signed(&["foreign", "start", "409", "start", "done", "400"]).await;
+    let (yt, server) = signed(&[
+        "foreign", "start", "409", "start", "done", "400", "start", "done", "start", "409", "500",
+        "start", "500",
+    ])
+    .await;
     assert!(matches!(
         yt.upload_song(dir.path().join("bad.txt")).await,
         Err(Error::Invalid("file type"))
@@ -503,6 +509,22 @@ async fn upload_checks_size_host_and_final_status() {
     assert!(
         matches!(yt.upload_song(&path).await.unwrap(), UploadResult::Rejected(r) if r.status()==400)
     );
+    assert_eq!(
+        yt.upload_song_status(&path).await.unwrap(),
+        WriteStatus::Accepted(200)
+    );
+    assert_eq!(
+        yt.upload_song_status(&path).await.unwrap(),
+        WriteStatus::Rejected(409)
+    );
+    assert_eq!(
+        yt.upload_song_status(&path).await.unwrap(),
+        WriteStatus::Unconfirmed(500)
+    );
+    assert!(matches!(
+        yt.upload_song_status(&path).await,
+        Err(Error::UnknownOutcome)
+    ));
     let calls = server.await.unwrap();
     assert_eq!(calls[0].0, "/upload/usermusic/http?authuser=0");
     assert_eq!(calls[0].1, "filename=a+%26+b.mp3");
@@ -511,7 +533,7 @@ async fn upload_checks_size_host_and_final_status() {
 
 #[tokio::test]
 async fn playback_accepts_only_trusted_stats_urls() {
-    let (yt, server) = signed(&["204", "204"]).await;
+    let (yt, server) = signed(&["204", "204", "204", "400", "500"]).await;
     let song = |url: &str| SongDetails {
         video_id: None,
         title: None,
@@ -537,6 +559,18 @@ async fn playback_accepts_only_trusted_stats_urls() {
     assert_eq!(yt.add_history_item(&playback).await.unwrap().status(), 204);
     let music = song("https://music.youtube.com/api/stats/playback?t=1");
     assert_eq!(yt.add_history_item(&music).await.unwrap().status(), 204);
+    assert_eq!(
+        yt.record_history(&music).await.unwrap(),
+        WriteStatus::Accepted(204)
+    );
+    assert_eq!(
+        yt.record_history(&music).await.unwrap(),
+        WriteStatus::Rejected(400)
+    );
+    assert_eq!(
+        yt.record_history(&music).await.unwrap(),
+        WriteStatus::Unconfirmed(500)
+    );
     let calls = server.await.unwrap();
     let prefix = "/api/stats/playback?t=1&ver=2&c=WEB_REMIX&cpn=";
     assert_eq!(calls[1].0.strip_prefix(prefix).unwrap().len(), 16);

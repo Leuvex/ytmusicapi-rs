@@ -315,10 +315,7 @@ fn queue_track(data: &Value) -> Result<Track> {
         .filter(|id| !id.trim().is_empty())
         .ok_or(Error::Format("queue.videoId"))?;
     let like = menu(data).iter().find_map(|m| {
-        let action = &m["toggleMenuServiceItemRenderer"]["defaultServiceEndpoint"]["likeEndpoint"];
-        action["status"]
-            .as_str()
-            .map(|s| if s == "LIKE" { "INDIFFERENT" } else { "LIKE" })
+        rating_before_toggle(&m["toggleMenuServiceItemRenderer"]["defaultServiceEndpoint"])
     });
     let mut track = Track {
         video_id: Some(video.to_owned()),

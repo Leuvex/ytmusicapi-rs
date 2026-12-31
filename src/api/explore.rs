@@ -285,7 +285,7 @@ fn rank(data: &Value) -> (Option<String>, Option<String>) {
         Some("ARROW_DROP_UP") => Some("up"),
         Some("ARROW_DROP_DOWN") => Some("down"),
         Some("ARROW_CHART_NEUTRAL") => Some("neutral"),
-        _ => None,
+        other => other,
     };
     (
         string(&index["text"]["runs"][0]["text"]),

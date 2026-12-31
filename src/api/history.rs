@@ -10,7 +10,7 @@ use crate::{
     content::{TrackList, title, track_list},
     page::{contents, section_list},
 };
-use crate::{Feedback, SongDetails, Track, content::string};
+use crate::{Feedback, SongDetails, Track, WriteStatus, content::string};
 
 impl YTMusic {
     /// Читает историю прослушиваний текущего аккаунта.
@@ -44,6 +44,16 @@ impl YTMusic {
     /// трека токены могут различаться. Проверь `is_processed` у каждой позиции.
     pub async fn remove_history_items(&self, tokens: &[&str]) -> Result<Vec<Feedback>> {
         self.edit_song_library_status(tokens).await
+    }
+
+    /// Записывает прослушивание и возвращает итог с кодом HTTP без адреса запроса.
+    pub async fn record_history(&self, song: &SongDetails) -> Result<WriteStatus> {
+        let code = self.add_history_item(song).await?.status();
+        Ok(if code.is_success() {
+            WriteStatus::Accepted(code.as_u16())
+        } else {
+            WriteStatus::failure(code)
+        })
     }
 
     /// Добавляет прослушивание в историю аккаунта.

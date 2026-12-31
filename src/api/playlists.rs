@@ -5,7 +5,10 @@
 // Create, edit, rate, join, and delete playlists. Moves and removals use
 // `setVideoId` to distinguish repeated occurrences of the same video.
 
-use crate::{Change, Playlist, PlaylistChoice, PlaylistEdit, PlaylistEntry, Track, cards::parse};
+use crate::{
+    Change, ChangeStatus, Playlist, PlaylistChoice, PlaylistEdit, PlaylistEntry, Track,
+    cards::parse,
+};
 use crate::{
     Error, Pager, Result, YTMusic,
     content::*,
@@ -411,7 +414,7 @@ fn edit_result(result: Value) -> PlaylistEdit {
         raw: result,
         ..Default::default()
     };
-    if edit.status.as_deref() == Some("STATUS_SUCCEEDED") {
+    if edit.status() == Some(ChangeStatus::Succeeded) {
         edit.join_collaboration_token = edit.raw["collaborationInviteLink"]
             .as_str()
             .and_then(|s| reqwest::Url::parse(s).ok())
@@ -645,9 +648,11 @@ impl YTMusic {
 
     async fn apply_cover(&self, id: &str, action: Value) -> Result<()> {
         let result = self.update_playlist(id, vec![action]).await?;
-        match result["status"].as_str() {
-            Some("STATUS_SUCCEEDED") => return Ok(()),
-            Some("STATUS_FAILED" | "STATUS_REJECTED" | "DENIED") => return Err(Error::Rejected),
+        match result["status"].as_str().map(ChangeStatus::from) {
+            Some(ChangeStatus::Succeeded) => return Ok(()),
+            Some(ChangeStatus::Failed | ChangeStatus::Rejected | ChangeStatus::Denied) => {
+                return Err(Error::Rejected);
+            }
             Some(_) => return Err(Error::UnknownOutcome),
             None => {}
         }
