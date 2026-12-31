@@ -7,6 +7,41 @@
 
 use super::*;
 
+#[test]
+fn album_kind_uses_localized_labels_and_preserves_unknown_text() {
+    let kind = |label: &str| {
+        Album {
+            kind: Some(label.to_owned()),
+            ..Default::default()
+        }
+        .kind()
+    };
+    for label in [
+        "Album",
+        "Альбом",
+        "Álbum",
+        "アルバム",
+        "앨범",
+        "ألبوم",
+        "एल्\u{200d}बम",
+        "Albüm",
+        "البم",
+        "专辑",
+        "專輯",
+        "  ÁLBUM  ",
+    ] {
+        assert_eq!(kind(label), Some(AlbumKind::Album), "{label}");
+    }
+    assert_eq!(kind("Сингл"), Some(AlbumKind::Single));
+    assert_eq!(kind("EP"), Some(AlbumKind::Ep));
+    assert_eq!(kind("Сборник"), Some(AlbumKind::Compilation));
+    assert_eq!(
+        kind(" New Type "),
+        Some(AlbumKind::Unknown(" New Type ".into()))
+    );
+    assert_eq!(Album::default().kind(), None);
+}
+
 #[tokio::test]
 async fn album_link_escapes_and_id_validation() {
     let (yt, server) = mock(&[r#"\x22MPREb_abc\x22"#, r#"\u0022MPREb_def\u0022"#]).await;

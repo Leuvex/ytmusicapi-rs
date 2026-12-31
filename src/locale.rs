@@ -5,7 +5,7 @@
 // The `Labels` type maps translated search categories, channel sections, and
 // credit headings to stable keys across supported languages.
 
-use crate::{Error, Result};
+use crate::{AlbumKind, Error, Result};
 
 pub(crate) const REGIONS: &[&str] = &[
     "AE", "AR", "AT", "AU", "AZ", "BA", "BD", "BE", "BG", "BH", "BO", "BR", "BY", "CA", "CH", "CL",
@@ -94,97 +94,116 @@ impl Labels {
             })
             .map(|i| CHANNELS[i])
     }
-}
 
-// ytmusicapi 1.12.5 gettext catalogs, in the order of KINDS and CHANNELS above.
-#[rustfmt::skip]
-pub(crate) fn labels(language:&str)->Result<&'static Labels>{
-    match language {
-        "ar" => Ok(&Labels {
+    // ytmusicapi 1.12.5 gettext catalogs, in the order of KINDS and CHANNELS above.
+    #[rustfmt::skip]
+    const ALL: &'static [(&'static str, Labels)] = &[
+        ("ar", Labels {
             credits: ["أداء","تأليف","إنتاج","الجهة التي قدّمت البيانات الوصفية للمحتوى الموسيقي"],
             kinds: ["ألبوم","فنان","قائمةالتشغيل","أغنية","فيديو","محطة","الملف الشخصي","بودكاست","حلقة"],
             channels: ["ألبومات","أغانٍ منفردة وحلقات","الكتب المسموعة والعروض","أشرطة فيديو","قوائم التشغيل","ذات صلة","أحدث الحلقات","بودكاست"],
         }),
-        "cs" => Ok(&Labels {
+        ("cs", Labels {
             credits: ["Nahráno:","Autor:","Produkce:","Hudební metadata poskytuje:"],
             kinds: ["album","interpret","playlist","skladba","video","stanice","profil","podcast","epizoda"],
             channels: ["alba","singly a ep","pořady","videa","playlisty","související","epizody","podcasty"],
         }),
-        "de" => Ok(&Labels {
+        ("de", Labels {
             credits: ["Interpretiert von","Geschrieben von","Produziert von","Musik-Metadaten von"],
             kinds: ["album","künstler","playlist","titel","video","sender","profil","podcast","folge"],
             channels: ["alben","singles & eps","hörbücher und serien","videos","playlists","das könnte fans auch gefallen","neueste folgen","podcasts"],
         }),
-        "en" => Ok(&Labels {
+        ("en", Labels {
             credits: ["Performed by","Written by","Produced by","Music metadata provided by"],
             kinds: KINDS,
             channels: ["albums","singles & eps","audiobooks and shows","videos","playlists","fans might also like","latest episodes","podcasts"],
         }),
-        "es" => Ok(&Labels {
+        ("es", Labels {
             credits: ["Interpretada por","Escrita por","Producida por","Metadatos de música proporcionados por"],
             kinds: ["álbum","artista","lista de reproducción","canción","vídeo","emisora","perfil","pódcast","episodio"],
             channels: ["álbumes","singles y eps","audiolibros y series","vídeos","listas de reproducción","puede que también te guste","últimos episodios","pódcasts"],
         }),
-        "fr" => Ok(&Labels {
+        ("fr", Labels {
             credits: ["Interprète(s)","Auteur(s)/Compositeur(s)","Producteur(s)","Métadonnées du titre"],
             kinds: ["album","artiste","playlist","titre","vidéo","radio","profil","podcast","épisode"],
             channels: ["albums","singles et ep","livres audio et émissions","vidéos","playlists","vous aimerez peut-être aussi","épisodes les plus récents","podcasts"],
         }),
-        "hi" => Ok(&Labels {
+        ("hi", Labels {
             credits: ["परफ़ॉर्म करने वाले कलाकार","लेखक","प्रोड्यूसर","संगीत का मेटाडेटा देने वाला लेबल"],
             kinds: ["एल्‍बम","कलाकार","प्लेलिस्ट","गीत","वीडियो","स्टेशन","प्रोफ़ाइल","पॉडकास्ट","एपिसोड"],
             channels: ["एलबम","गाने और ईपी","ऑडियो बुक और ऑडियो शो","वीडियो","प्लेलिस्ट","सम्बंधित","सबसे नए एपिसोड","पॉडकास्ट"],
         }),
-        "it" => Ok(&Labels {
+        ("it", Labels {
             credits: ["Eseguito da","Scritto da","Prodotto da","Metadati dei contenuti musicali forniti da"],
             kinds: ["album","artista","playlist","brano","video","stazione","profilo","podcast","puntata"],
             channels: ["album","singoli ed ep","audiolibri e programmi","video","playlist","ai fan potrebbe anche piacere","puntate più recenti","podcast"],
         }),
-        "ja" => Ok(&Labels {
+        ("ja", Labels {
             credits: ["演奏","作詞・作曲","プロデューサー","音楽のメタデータの提供者"],
             kinds: ["アルバム","アーティスト","プレイリスト","曲","動画","ステーション","プロフィール","ポッドキャスト","エピソード"],
             channels: ["アルバム","シングルと ep","オーディオブックと番組","動画","プレイリスト","おすすめのアーティスト","最新エピソード","ポッドキャスト"],
         }),
-        "ko" => Ok(&Labels {
+        ("ko", Labels {
             credits: ["연주","작곡","프로듀싱","음악 메타데이터 제공"],
             kinds: ["앨범","아티스트","재생목록","노래","동영상","스테이션","프로필","팟캐스트","에피소드"],
             channels: ["앨범","싱글 및 ep","오디오북 및 프로그램","동영상","재싱목록","fans might also like","최신 에피소드","팟캐스트"],
         }),
-        "nl" => Ok(&Labels {
+        ("nl", Labels {
             credits: ["Uitgevoerd door","Geschreven door","Geproduceerd door","Muzikale metadata van"],
             kinds: ["album","artiest","afspeellijst","nummer","video","station","profiel","podcast","aflevering"],
             channels: ["albums","singles en ep's","audioboeken en -series","video's","afspeellijsten","gerelateerd","nieuwste afleveringen","podcasts"],
         }),
-        "pt" => Ok(&Labels {
+        ("pt", Labels {
             credits: ["Interpretação de","Composição de","Produzido por","Metadados de música fornecidos por"],
             kinds: ["álbum","artista","lista de reprodução","música","vídeo","estação","perfil","podcast","episódio"],
             channels: ["álbuns","singles e eps","audiolivros e programas","vídeos","listas de reprodução","relacionado","episódios novos","podcasts"],
         }),
-        "ru" => Ok(&Labels {
+        ("ru", Labels {
             credits: ["Исполнитель","Автор сценария","Продюсер","Автор метаданных трека"],
             kinds: ["альбом","художник","плейлист","песня","видео","станция","профиль","подкаст","выпуск"],
             channels: ["альбомы","синглы и выпуски","аудиокниги и аудиошоу","ролики","плейлисты","связанные с","новые выпуски","подкасты"],
         }),
-        "tr" => Ok(&Labels {
+        ("tr", Labels {
             credits: ["Seslendiren","Yazar","Yapımcı","Müzik meta verisini sağlayan"],
             kinds: ["albüm","sanatçı","çalma listesi","şarkı","video","istasyon","profil","podcast","bölüm"],
             channels: ["albümler","single'lar ve ep'ler","sesli kitaplar ve programlar","videolar","çalma listeleri","ilişkili","son bölümler","podcast'ler"],
         }),
-        "ur" => Ok(&Labels {
+        ("ur", Labels {
             credits: ["پرفارمنس منجانب","مصنفین","پروڈیوسرز","میوزک میٹا ڈیٹا فراہم کردہ بذریعہ"],
             kinds: ["البم","فنکار","پلے لسٹ","نغمہ","ویڈیو","اسٹیشن","پروفائ","پوڈکاسٹ","ایپی سوڈ"],
             channels: ["البمز","سنگلز اور eps","آڈیو بکس اور شوز","ویڈیوز","پلے لسٹس","متعلقہ","تازہ ترین ایپی سوڈز","پوڈکاسٹس"],
         }),
-        "zh_CN" => Ok(&Labels {
+        ("zh_CN", Labels {
             credits: ["表演者","词曲作者","制作人","音乐元数据提供者"],
             kinds: ["专辑","音乐人","播放列表","歌曲","视频","电台","个人资料","播客","分集"],
             channels: ["专辑","单曲和迷你专辑","有声读物和节目","视频","精选","粉丝可能还会喜欢","最新分集","播客"],
         }),
-        "zh_TW" => Ok(&Labels {
+        ("zh_TW", Labels {
             credits: ["演出者","作曲者","製作人","音樂中繼資料提供者"],
             kinds: ["專輯","藝人","播放清單","歌曲","影片","電台","個人資料","podcast","單集"],
             channels: ["專輯","單曲與迷你專輯","有聲書與節目","影片","精選收錄","粉絲可能也會喜歡","最新集數","podcast"],
         }),
-        _ => Err(Error::Invalid("language")),
+    ];
+}
+
+pub(crate) fn labels(language: &str) -> Result<&'static Labels> {
+    Labels::ALL
+        .iter()
+        .find_map(|(code, labels)| (*code == language).then_some(labels))
+        .ok_or(Error::Invalid("language"))
+}
+
+pub(crate) fn album_kind(label: &str) -> AlbumKind {
+    match label.trim().to_lowercase().as_str() {
+        "single" | "сингл" => AlbumKind::Single,
+        "ep" | "мини-альбом" => AlbumKind::Ep,
+        "compilation" | "сборник" => AlbumKind::Compilation,
+        name if Labels::ALL
+            .iter()
+            .any(|(_, labels)| labels.kinds[0] == name) =>
+        {
+            AlbumKind::Album
+        }
+        _ => AlbumKind::Unknown(label.to_owned()),
     }
 }

@@ -235,14 +235,7 @@ impl Track {
 
 impl Album {
     pub fn kind(&self) -> Option<AlbumKind> {
-        let label = self.kind.as_deref()?;
-        Some(match label.trim().to_lowercase().as_str() {
-            "album" | "альбом" => AlbumKind::Album,
-            "single" | "сингл" => AlbumKind::Single,
-            "ep" | "мини-альбом" => AlbumKind::Ep,
-            "compilation" | "сборник" => AlbumKind::Compilation,
-            _ => AlbumKind::Unknown(label.to_owned()),
-        })
+        self.kind.as_deref().map(crate::locale::album_kind)
     }
 
     pub fn like_status(&self) -> Option<Rating> {
