@@ -14,7 +14,7 @@ use serde_json::json;
 impl YTMusic {
     /// Resolves a public YouTube or YouTube Music URL. Direct IDs are parsed locally. For handles,
     /// `/c/` and `/user/`, only the path is sent to `navigation/resolve_url`. Video links can
-    /// retain both a video and a playlist ID.
+    /// retain both a video and a playlist ID. Podcast and episode browse IDs keep their prefixes.
     pub async fn resolve_url(&self, url: &str) -> Result<Link> {
         let invalid = || Error::Invalid("YouTube URL");
         let link = reqwest::Url::parse(url).map_err(|_| invalid())?;
@@ -130,6 +130,14 @@ fn browse_link(id: &str) -> Option<Link> {
     }
     if id.starts_with("MPRE") && id.len() > 4 {
         Some(Link::Album {
+            browse_id: id.into(),
+        })
+    } else if id.starts_with("MPSP") && id.len() > 4 {
+        Some(Link::Podcast {
+            browse_id: id.into(),
+        })
+    } else if id.starts_with("MPED") && id.len() > 4 {
+        Some(Link::Episode {
             browse_id: id.into(),
         })
     } else if id.starts_with("UC") && id.len() > 2 {

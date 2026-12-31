@@ -962,7 +962,12 @@ async fn reliability_playlist_skips_unrelated_actions_and_deleted_pages() {
 #[tokio::test]
 async fn reliability_playlist_confirmation_and_literal_description_are_preserved() {
     let confirm = r#"{"actions":[{"update":{}},{"showEngagementPanelEndpoint":{}}]}"#;
-    let (yt, server) = signed(&[confirm, r#"{"playlistId":"PL"}"#]).await;
+    let (yt, server) = signed(&[
+        confirm,
+        r#"{"playlistId":"PL"}"#,
+        r#"{"status":"STATUS_SUCCEEDED"}"#,
+    ])
+    .await;
     assert!(matches!(
         yt.delete_playlist("PL").await,
         Err(Error::ConfirmationRequired)
@@ -974,8 +979,21 @@ async fn reliability_playlist_confirmation_and_literal_description_are_preserved
             .unwrap(),
         "PL"
     );
+    yt.edit_playlist(
+        "PL",
+        EditPlaylist {
+            description: Some(desc),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let calls = server.await.unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[2].1["actions"][0]["playlistDescription"],
+        calls[1].1["description"]
+    );
     assert_eq!(
         calls[1].1["description"],
         "2 < 3 > 1, Музыка &amp; jazz <end"

@@ -157,8 +157,8 @@ impl YTMusic {
         })
     }
 
-    /// Uploads a file smaller than 300 MiB using a browser session. Supported lowercase extensions
-    /// are `mp3`, `m4a`, `wma`, `flac` and `ogg`. HTTP 200 means acceptance. Check the library
+    /// Uploads a nonempty file smaller than 300 MiB using a browser session. File extensions
+    /// are case-insensitive: `mp3`, `m4a`, `wma`, `flac`, `ogg`. HTTP 200 means acceptance. Check the library
     /// before retrying an interrupted or unconfirmed upload.
     pub async fn upload_song(&self, path: impl AsRef<Path>) -> Result<UploadResult> {
         self.require_auth()?;
@@ -171,12 +171,18 @@ impl YTMusic {
             .and_then(|s| s.to_str())
             .ok_or(Error::Invalid("filename"))?;
         if !matches!(
-            path.extension().and_then(|s| s.to_str()),
+            path.extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             Some("mp3" | "m4a" | "wma" | "flac" | "ogg")
         ) {
             return Err(Error::Invalid("file type"));
         }
         let (file, size) = open_upload(path).await?;
+        if size == 0 {
+            return Err(Error::Invalid("empty upload"));
+        }
         if size >= MAX_BYTES {
             return Err(Error::Invalid("file must be smaller than 300 MiB"));
         }

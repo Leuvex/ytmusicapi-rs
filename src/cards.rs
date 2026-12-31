@@ -647,6 +647,12 @@ pub enum Link {
     Channel {
         browse_id: String,
     },
+    Podcast {
+        browse_id: String,
+    },
+    Episode {
+        browse_id: String,
+    },
 }
 
 /// Artist preferences and the values needed to update them.

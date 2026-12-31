@@ -68,6 +68,11 @@ fn cli_reports_its_version_and_login_commands() {
     let help = output(&["--help"]);
     assert_eq!(output(&[]), help);
     assert_eq!(output(&["-h"]), help);
+    for command in ["browser", "oauth"] {
+        for option in ["--help", "-h"] {
+            assert_eq!(output(&[command, option]), help);
+        }
+    }
     assert!(help.contains("ytmusicapi browser"));
     assert!(help.contains("ytmusicapi oauth"));
 }
@@ -93,7 +98,9 @@ fn cli_rejects_bad_arguments_and_missing_oauth_credentials_without_writing_files
         let result = command.output().unwrap();
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(err.contains(expected));
+        assert!(!err.starts_with("invalid argument: ytmusicapi"));
     }
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }

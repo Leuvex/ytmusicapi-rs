@@ -692,7 +692,7 @@ impl YTMusic {
             .map(edit_result)
     }
 
-    /// Applies one or more changes. Use `Some("")` to clear the description. When enabling
+    /// Removes HTML tags from descriptions as on creation. Use `Some("")` to clear the description. When enabling
     /// collaboration, check `status` and `join_collaboration_token`. A missing invitation link
     /// leaves the token unset.
     pub async fn edit_playlist(&self, id: &str, edit: EditPlaylist<'_>) -> Result<PlaylistEdit> {
@@ -703,7 +703,7 @@ impl YTMusic {
         }
         if let Some(text) = edit.description {
             actions.push(
-                json!({"action":"ACTION_SET_PLAYLIST_DESCRIPTION","playlistDescription":text}),
+                json!({"action":"ACTION_SET_PLAYLIST_DESCRIPTION","playlistDescription":plain_text(text)}),
             );
         }
         if let Some(privacy) = edit.privacy {

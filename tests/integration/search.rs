@@ -467,6 +467,14 @@ async fn standard_youtube_links_resolve_without_network() {
             json!({"resultType":"playlist","playlistId":"PL42"}),
         ),
         (
+            "https://music.youtube.com/browse/MPSPshow",
+            json!({"resultType":"podcast","browseId":"MPSPshow"}),
+        ),
+        (
+            "https://music.youtube.com/browse/MPEDvideo",
+            json!({"resultType":"episode","browseId":"MPEDvideo"}),
+        ),
+        (
             "https://music.youtube.com/browse/MPREb12",
             json!({"resultType":"album","browseId":"MPREb12"}),
         ),
@@ -505,6 +513,8 @@ async fn unsafe_ambiguous_and_incomplete_links_fail_before_any_request() {
         "https://youtube.com/watch?v=a%2Fb",
         "https://youtube.com/browse/VL",
         "https://music.youtube.com/browse/MPRE",
+        "https://music.youtube.com/browse/MPSP",
+        "https://music.youtube.com/browse/MPED",
         "https://youtube.com/channel/",
         "https://youtube.com/@a%2Fb",
         "https://youtube.com/@",

@@ -10,7 +10,7 @@ use super::*;
 #[tokio::test]
 async fn metadata_is_scoped_to_its_origin_and_fields() {
     let (yt, server) = mock(&[
-        "signatureTimestamp:20942;",
+        "signatureTimestamp:0;signatureTimestamp:20942;",
         r#"{"videoDetails":{"videoId":"test"},"playabilityStatus":{"status":"OK"},"unknown":true}"#,
     ])
     .await;
@@ -282,4 +282,22 @@ async fn future_codes_survive_player_and_playlist_responses() {
     assert_eq!(edit.raw["extra"], 42);
     assert!(edit.added.is_empty());
     assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn timed_lyrics_leave_bearer_and_profile_out_of_mobile_requests() {
+    let (addr, server) = serve(&["401", "401"], "ru", Some("Bearer")).await;
+    let session = Session::from_json(r#"{"Authorization":"Bearer example"}"#, None).unwrap();
+    let yt = client(addr, "ru", Some(session), Some("brand"));
+    assert!(matches!(
+        yt.get_lyrics("id", true).await,
+        Err(Error::Http(401))
+    ));
+    assert!(matches!(
+        yt.get_lyrics("id", false).await,
+        Err(Error::SessionExpired)
+    ));
+    let calls = server.await.unwrap();
+    assert_eq!(calls[0].1["context"]["user"], json!({}));
+    assert_eq!(calls[1].1["context"]["user"]["onBehalfOfUser"], "brand");
 }

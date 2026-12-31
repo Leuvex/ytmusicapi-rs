@@ -57,7 +57,7 @@ impl OAuthCredentials {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
-            .user_agent(format!("{} Cobalt/Version", crate::client::USER_AGENT))
+            .user_agent(crate::client::USER_AGENT)
             .build()?;
         Ok(Self {
             client_id: id.into(),

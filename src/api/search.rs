@@ -723,8 +723,8 @@ fn search_item(v: &Value, filter: Option<&str>, category: Option<&str>) -> Resul
 }
 
 impl YTMusic {
-    /// Removes history suggestions by zero-based index, or all entries with tokens for `None`.
-    /// Requires at least one history suggestion. A `true` value confirms only the first token.
+    /// Removes history entries by zero-based index. With `None`, requires at least one history
+    /// entry and sends all history tokens. A `true` value confirms only the first token.
     pub async fn remove_search_suggestions(
         &self,
         suggestions: &[Suggestion],
@@ -742,24 +742,27 @@ impl YTMusic {
         suggestions: &[Suggestion],
         indices: Option<&[usize]>,
     ) -> Result<Vec<Feedback>> {
-        if !suggestions.iter().any(|s| s.from_history) {
-            return Err(Error::Invalid("no suggestions from history"));
-        }
         let mut tokens = Vec::new();
         if let Some(indices) = indices {
             for &i in indices {
                 let item = suggestions
                     .get(i)
                     .ok_or(Error::Invalid("suggestion index"))?;
-                if let Some(token) = item.feedback_token.as_deref() {
+                if item.from_history
+                    && let Some(token) = item.feedback_token.as_deref()
+                {
                     tokens.push(token);
                 }
             }
         } else {
+            if !suggestions.iter().any(|s| s.from_history) {
+                return Err(Error::Invalid("no suggestions from history"));
+            }
             tokens.extend(
                 suggestions
                     .iter()
-                    .filter_map(|v| v.feedback_token.as_deref()),
+                    .filter(|s| s.from_history)
+                    .filter_map(|s| s.feedback_token.as_deref()),
             );
         }
         if tokens.is_empty() {

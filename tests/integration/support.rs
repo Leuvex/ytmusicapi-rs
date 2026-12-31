@@ -243,6 +243,19 @@ pub async fn serve(
                         context["clientName"].as_str(),
                         Some("WEB_REMIX" | "ANDROID_MUSIC" | "WEB")
                     ));
+                    let date = time::OffsetDateTime::now_utc()
+                        .date()
+                        .to_string()
+                        .replace('-', "");
+                    match context["clientName"].as_str() {
+                        Some("WEB") => {
+                            assert_eq!(context["clientVersion"], format!("2.{date}.00.00"))
+                        }
+                        Some("WEB_REMIX") => {
+                            assert_eq!(context["clientVersion"], format!("1.{date}.01.00"))
+                        }
+                        _ => assert_eq!(context["clientVersion"], "7.21.50"),
+                    }
                     assert_eq!(context["hl"], language);
                     assert_eq!(context["gl"], "RU");
                     data

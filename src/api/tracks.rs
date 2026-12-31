@@ -131,7 +131,7 @@ impl YTMusic {
 
     /// Reads the signature timestamp from `base.js` without executing JavaScript. Pass `None` to
     /// locate the script automatically or supply the URL from [`Self::get_basejs_url`]. Use the
-    /// result with [`Self::get_song`].
+    /// first positive timestamp with [`Self::get_song`].
     pub async fn get_signature_timestamp(&self, url: Option<&str>) -> Result<u64> {
         let default;
         let url = match url {
@@ -152,20 +152,19 @@ impl YTMusic {
                 value[..value.bytes().take_while(u8::is_ascii_digit).count()]
                     .parse()
                     .ok()
+                    .filter(|&stamp| stamp > 0)
             })
             .ok_or(Error::Format("signatureTimestamp"))
     }
 
     /// Loads lyrics by their queue ID. Timed lines use milliseconds. Returns `Ok(None)` if
     /// unavailable. Plain lyrics include the source when provided in the footer.
-    /// Timed requests using a browser session omit account credentials.
+    /// Timed requests omit account credentials and the profile selector.
     pub async fn get_lyrics(&self, id: &str, timestamps: bool) -> Result<Option<Lyrics>> {
         check_id(id, "empty lyrics ID")?;
         let data = if timestamps {
             let mut context = self.context.clone();
-            if self.browser_session() {
-                context["user"] = json!({});
-            }
+            context["user"] = json!({});
             // Use the Android Music 7.21.50 request format for the timed lyrics renderer.
             context["client"]["clientName"] = "ANDROID_MUSIC".into();
             context["client"]["clientVersion"] = "7.21.50".into();

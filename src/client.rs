@@ -12,7 +12,7 @@ use tokio::sync::OnceCell;
 
 // Fixed desktop identity for the web request flow. This is a compatibility default.
 pub(crate) const USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0";
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0";
 
 /// Settings for one [`YTMusic`] client. Pass them to [`YTMusic::with_options`] or use
 /// [`YTMusic::builder`].
@@ -135,14 +135,7 @@ impl YTMusic {
     /// fields. Unsupported language and region codes return [`Error::Invalid`] before any request.
     pub fn with_options(options: ClientOptions<'_>) -> Result<Self> {
         let labels = locale::labels(options.language)?;
-        // WEB_REMIX uses the web build tag 1.YYYYMMDD.01.00, estimated from the UTC date.
-        let date = time::OffsetDateTime::now_utc()
-            .date()
-            .to_string()
-            .replace('-', "");
-        let mut client = json!({
-            "clientName":"WEB_REMIX", "clientVersion":format!("1.{date}.01.00"), "hl":options.language
-        });
+        let mut client = json!({"clientName":"WEB_REMIX","hl":options.language});
         if let Some(region) = options.region {
             if !locale::REGIONS.contains(&region) {
                 return Err(Error::Invalid("region"));

@@ -31,6 +31,17 @@ struct Request<'a> {
     body: &'a Value,
 }
 
+fn utc_date() -> String {
+    time::OffsetDateTime::now_utc()
+        .date()
+        .to_string()
+        .replace('-', "")
+}
+
+fn remix_version() -> String {
+    format!("1.{}.01.00", utc_date())
+}
+
 const RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
 
 pub(crate) async fn read_body(
@@ -133,18 +144,24 @@ impl YTMusic {
         read_text(request).await
     }
 
+    fn remix_context(&self) -> Value {
+        let mut context = self.context.clone();
+        context["client"]["clientVersion"] = remix_version().into();
+        context
+    }
+
     pub(crate) async fn post(
         &self,
         endpoint: &str,
         body: &Value,
         token: Option<&str>,
     ) -> Result<Value> {
-        self.send_api(endpoint, body, token, &self.context, Read::Full)
+        self.send_api(endpoint, body, token, &self.remix_context(), Read::Full)
             .await
     }
 
     pub(crate) async fn browse_page(&self, body: &Value, mode: Read) -> Result<Value> {
-        self.send_api("browse", body, None, &self.context, mode)
+        self.send_api("browse", body, None, &self.remix_context(), mode)
             .await
     }
 
@@ -157,7 +174,7 @@ impl YTMusic {
         mode: Read,
     ) -> Result<Value> {
         // The mobile lyrics endpoint rejects browser credentials with HTTP 400.
-        let guest = self.browser_session() && context["client"]["clientName"] == "ANDROID_MUSIC";
+        let guest = context["client"]["clientName"] == "ANDROID_MUSIC";
         let headers = if guest {
             self.base_headers_for(None, MUSIC_ORIGIN).await?
         } else {
@@ -189,12 +206,7 @@ impl YTMusic {
         if endpoint == "account/accounts_list" {
             context["user"] = json!({});
         }
-        let date = time::OffsetDateTime::now_utc()
-            .date()
-            .to_string()
-            .replace('-', "");
-        // The main YouTube WEB context uses client number 1 and the 2.YYYYMMDD.00.00 build tag.
-        let version = format!("2.{date}.00.00");
+        let version = format!("2.{}.00.00", utc_date());
         context["client"]["clientName"] = "WEB".into();
         context["client"]["clientVersion"] = json!(version);
         headers.insert(
@@ -314,9 +326,7 @@ impl YTMusic {
             "x-youtube-client-name",
             reqwest::header::HeaderValue::from_static("67"),
         );
-        let version = self.context["client"]["clientVersion"]
-            .as_str()
-            .ok_or(Error::Format("client version"))?;
+        let version = remix_version();
         headers.insert(
             "x-youtube-client-version",
             version

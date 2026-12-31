@@ -21,7 +21,10 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            match e {
+                Error::Invalid(USAGE) => eprintln!("{USAGE}"),
+                _ => eprintln!("{e}"),
+            }
             ExitCode::FAILURE
         }
     }
@@ -33,6 +36,14 @@ async fn run() -> Result<()> {
     let output = args.next();
     if args.next().is_some() {
         return Err(Error::Invalid(USAGE));
+    }
+    if matches!(command.to_str(), Some("browser" | "oauth"))
+        && output
+            .as_deref()
+            .is_some_and(|arg| arg == "-h" || arg == "--help")
+    {
+        println!("{USAGE}");
+        return Ok(());
     }
     match command.to_str() {
         Some("browser") => {

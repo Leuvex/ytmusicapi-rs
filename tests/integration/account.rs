@@ -389,7 +389,11 @@ async fn ratings_subscriptions_and_suggestions() {
     yt.subscribe_artist("UC2").await.unwrap();
     yt.unsubscribe_artists(&["a", "b"]).await.unwrap();
     let suggestions = [
-        Suggestion::default(),
+        Suggestion {
+            from_history: false,
+            feedback_token: Some("not-history".into()),
+            ..Default::default()
+        },
         Suggestion {
             from_history: true,
             feedback_token: Some("one".into()),
@@ -576,11 +580,16 @@ async fn upload_checks_size_host_and_final_status() {
         Err(Error::Invalid("regular file required"))
     ));
     let file = std::fs::File::create(&path).unwrap();
+    assert!(matches!(
+        yt.upload_song(&path).await,
+        Err(Error::Invalid("empty upload"))
+    ));
     file.set_len(300 * 1024 * 1024).unwrap();
     assert!(matches!(
         yt.upload_song(&path).await,
         Err(Error::Invalid("file must be smaller than 300 MiB"))
     ));
+    let path = path.with_extension("Mp3");
     std::fs::write(&path, vec![42; 131073]).unwrap();
     assert!(matches!(
         yt.upload_song(&path).await,
@@ -614,7 +623,7 @@ async fn upload_checks_size_host_and_final_status() {
     ));
     let calls = server.await.unwrap();
     assert_eq!(calls[0].0, "/upload/usermusic/http?authuser=0");
-    assert_eq!(calls[0].1, "filename=a+%26+b.mp3");
+    assert_eq!(calls[0].1, "filename=a+%26+b.Mp3");
     assert_eq!(calls[4].1, 131073);
 }
 
