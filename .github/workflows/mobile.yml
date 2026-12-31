@@ -1,0 +1,85 @@
+name: Mobile
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci/mobile]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/**
+      - .github/workflows/mobile.yml
+      - .github/android-test.sh
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_TERM_COLOR: never
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
+jobs:
+  android:
+    name: Android ARM64 build + x86_64 emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure Rust and NDK
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target aarch64-linux-android,x86_64-linux-android
+          rustup override set 1.101.0
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for arch in aarch64 x86_64; do
+            target="${arch}_linux_android"
+            echo "CC_${target}=$bin/${arch}-linux-android26-clang" >> "$GITHUB_ENV"
+            echo "CXX_${target}=$bin/${arch}-linux-android26-clang++" >> "$GITHUB_ENV"
+            echo "AR_${target}=$bin/llvm-ar" >> "$GITHUB_ENV"
+            echo "CARGO_TARGET_${target^^}_LINKER=$bin/${arch}-linux-android26-clang" >> "$GITHUB_ENV"
+          done
+      - name: Build device library
+        run: cargo build --locked --lib --target aarch64-linux-android
+      - name: Build offline test binaries
+        run: cargo test --locked --target x86_64-linux-android --test public_api --test integration --no-run
+      - name: Enable hardware acceleration
+        run: sudo chown "$USER" /dev/kvm
+      - name: Run library tests on Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          CARGO_TARGET_X86_64_LINUX_ANDROID_RUNNER: bash .github/android-test.sh
+        with:
+          api-level: 35
+          arch: x86_64
+          script: cargo test --locked --offline --target x86_64-linux-android --test public_api --test integration -- --test-threads=2
+
+  ios:
+    name: iOS ARM64 build + ARM64 simulator
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure Rust
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup override set 1.101.0
+      - name: Build device library
+        run: cargo build --locked --lib --target aarch64-apple-ios
+      - name: Build offline test binaries
+        run: cargo test --locked --target aarch64-apple-ios-sim --test public_api --test integration --no-run
+      - name: Run library tests on iOS
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
+             | select(.name | startswith("iPhone"))] | last.udid')
+          xcrun simctl bootstatus "$device" -b
+          export CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn $device"
+          cargo test --locked --offline --target aarch64-apple-ios-sim --test public_api --test integration -- --test-threads=2
