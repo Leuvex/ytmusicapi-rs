@@ -47,6 +47,45 @@ fn score_distinguishes_versions_unknown_evidence_and_conflicts() {
     }
 }
 
+#[test]
+fn distinguish_alternate_recordings_even_when_the_artist_and_album_match() {
+    let base = title("Glass Moon");
+    for suffix in [
+        "Live at Hall",
+        "Acoustic",
+        "Cover",
+        "Instrumental",
+        "Club Mix",
+        "Demo",
+        "Nightcore",
+        "Karaoke",
+        "Sped Up",
+        "Slowed",
+        "Remastered",
+        "Концерт",
+        "Кавер",
+        "Акустика",
+        "Ремикс",
+    ] {
+        let alt = title(&format!("Glass Moon ({suffix})"));
+        let score = YTMusic::score_track(&base, &alt);
+        assert!(score.version_conflict && score.score < 50, "{suffix}");
+    }
+    let mut long = base.clone();
+    long.duration_seconds = Some(355);
+    assert!(YTMusic::score_track(&base, &long).score < 50);
+    let mut cover = base.clone();
+    cover.artists[0].name = Some("Other artist".into());
+    assert!(YTMusic::score_track(&base, &cover).score < 50);
+    let short = title("Glass Moon (2011 Remaster)");
+    let full = title("Glass Moon (2011 Remastered)");
+    assert!(!YTMusic::score_track(&short, &full).version_conflict);
+    assert_eq!(
+        YTMusic::score_track(&base, &title("GLASS – Moon")).score,
+        100
+    );
+}
+
 #[tokio::test]
 async fn candidates_are_ranked_deduplicated_and_grouped() {
     let item = |name: &str, id: &str| {
@@ -92,4 +131,25 @@ fn snapshot_changes_report_unidentified_and_repetitions_separately() {
     assert_eq!(diff.removed, [2]);
     assert_eq!(diff.unidentified_before, [1]);
     assert_eq!(diff.unidentified_after, [2]);
+}
+
+#[test]
+fn guest_credit_does_not_mask_another_guest_or_a_version() {
+    let song = title("Glass Moon");
+    for suffix in ["(feat. Solo)", "[ft. Solo]", "(Featuring Solo)"] {
+        let extended = title(&format!("Glass Moon {suffix}"));
+        let ranked = YTMusic::score_track(&song, &extended);
+        assert!(ranked.same_title && ranked.score == 90);
+        assert_eq!(YTMusic::score_track(&extended, &song).score, ranked.score);
+        assert!(!YTMusic::score_track(&extended, &title("Glass Moon (feat. Another)")).same_title);
+    }
+    for suffix in [
+        "(Live)",
+        "(feat. Solo Remix)",
+        "(feat. Solo) [Live]",
+        "(ft.)",
+        "(2011 Remaster)",
+    ] {
+        assert!(!YTMusic::score_track(&song, &title(&format!("Glass Moon {suffix}"))).same_title);
+    }
 }

@@ -115,3 +115,73 @@ async fn library_sort_uses_only_reload_tokens_and_preserves_state() {
     assert_eq!(requests[2].1["continuation"], "opaque");
     assert!(requests[2].1.get("commands").is_none());
 }
+
+#[tokio::test]
+async fn large_mixed_library_preserves_ids_order_and_page_boundaries() {
+    // Fifty pages of 100 songs and ten playlists. The partial limit falls inside a page.
+    let mut replies = Vec::new();
+    for page in 0..50 {
+        let mut items = Vec::new();
+        for n in page * 100..(page + 1) * 100 {
+            let mut row = track("Test");
+            row["musicResponsiveListItemRenderer"]["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]
+                ["text"]["runs"][0]["navigationEndpoint"]["watchEndpoint"]["videoId"] =
+                json!(format!("v{n}"));
+            items.push(row);
+        }
+        for n in page * 10..(page + 1) * 10 {
+            items.push(json!({"musicTwoRowItemRenderer":{
+                "title":{"runs":[{"text":"P"}]},
+                "navigationEndpoint":{"browseEndpoint":{"browseId":format!("VLPL{n}")}}
+            }}));
+        }
+        let mut grid = json!({"items":items});
+        if page < 49 {
+            grid["continuations"] =
+                json!([{"nextContinuationData":{"continuation":format!("p{}",page+1)}}]);
+        }
+        let response = if page == 0 {
+            sections(json!([{"gridRenderer":grid}]))
+        } else {
+            json!({"continuationContents":{"gridContinuation":grid}})
+        };
+        replies.push(response.to_string());
+    }
+    let (yt, server) = signed(&replies.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let mut landing = yt.get_library_page().await.unwrap();
+    landing.load_until(1101).await.unwrap();
+    assert_eq!(landing.items.len(), 1210);
+    assert_eq!(yt.read_stats().requests, 11);
+    landing.load_all().await.unwrap();
+    assert!(!landing.has_next());
+    let stats = YTMusic::get_library_stats(&landing.items);
+    assert_eq!(
+        (stats.tracks, stats.playlists, stats.unknown),
+        (5000, 500, 0)
+    );
+    for (i, chunk) in landing.items.as_chunks::<110>().0.iter().enumerate() {
+        for (j, c) in chunk[..100].iter().enumerate() {
+            assert_eq!(
+                c.track().unwrap().video_id.as_ref().unwrap(),
+                &format!("v{}", i * 100 + j)
+            );
+        }
+        for (j, c) in chunk[100..].iter().enumerate() {
+            let Card::Playlist(p) = c else {
+                panic!("expected playlist")
+            };
+            assert_eq!(
+                p.playlist_id.as_ref().unwrap(),
+                &format!("PL{}", i * 10 + j)
+            );
+        }
+    }
+    let diff = YTMusic::get_library_changes(&landing.items, &landing.items[110..]);
+    assert!(
+        diff.added.is_empty()
+            && diff.unidentified_before.is_empty()
+            && diff.unidentified_after.is_empty()
+    );
+    assert!(diff.removed.into_iter().eq(0..110));
+    assert_eq!(server.await.unwrap().len(), 50);
+}

@@ -36,19 +36,47 @@ fn version(title: &str) -> u16 {
         "instrumental",
         "karaoke",
         "remaster",
-        "remastered",
-        "концерт",
-        "ремикс",
-        "кавер",
-        "акустика",
         "sped",
         "slowed",
         "radio",
+        "mix",
+        "demo",
+        "nightcore",
+        "unplugged",
+        "extended",
+        "reprise",
     ];
     title
         .split_whitespace()
-        .filter_map(|s| tags.iter().position(|t| *t == s))
+        .filter_map(|word| {
+            let tag = match word {
+                "концерт" | "концертная" => "live",
+                "ремикс" => "remix",
+                "кавер" => "cover",
+                "акустика" | "акустическая" => "acoustic",
+                "remastered" => "remaster",
+                "демо" => "demo",
+                _ => word,
+            };
+            tags.iter().position(|t| *t == tag)
+        })
         .fold(0, |bits, i| bits | (1 << i))
+}
+
+// Some catalogs append a guest credit in parentheses to an otherwise identical title.
+fn title_without_guest(raw: &str) -> Option<String> {
+    let raw = raw.trim_end();
+    let (base, credit) = raw
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .or_else(|| raw.strip_suffix(']').and_then(|s| s.rsplit_once('[')))?;
+    if credit.contains(['(', ')', '[', ']']) {
+        return None;
+    }
+    let credit = normalize(credit);
+    let (label, guest) = credit.split_once(' ')?;
+    (matches!(label, "feat" | "ft" | "featuring") && !guest.is_empty() && version(guest) == 0)
+        .then(|| normalize(base))
 }
 
 fn artists(t: &Track) -> HashSet<String> {
@@ -78,12 +106,19 @@ fn video(t: &Track) -> Option<bool> {
 }
 
 impl YTMusic {
-    /// Scores a single candidate locally: title 45, artists 30, duration 15, album 10.
-    /// Artist, version, explicit or media conflicts cap the score at 49.
+    /// Scores a single candidate locally: title 45 (35 with a missing guest credit), artists 30, duration 15, album 10.
+    /// Artist, version, explicit or media conflicts and duration gaps over 15 s cap the score at 49.
     pub fn score_track(reference: &Track, candidate: &Track) -> TrackMatch {
-        let title = normalize(reference.title.as_deref().unwrap_or_default());
-        let other = normalize(candidate.title.as_deref().unwrap_or_default());
-        let same_title = !title.is_empty() && title == other;
+        let original = reference.title.as_deref().unwrap_or_default();
+        let alternative = candidate.title.as_deref().unwrap_or_default();
+        let title = normalize(original);
+        let other = normalize(alternative);
+        let exact_title = !title.is_empty() && title == other;
+        let same_title = exact_title
+            || (!title.is_empty()
+                && !other.is_empty()
+                && (title_without_guest(original).as_ref() == Some(&other)
+                    || title_without_guest(alternative).as_ref() == Some(&title)));
         let (a, b) = (artists(reference), artists(candidate));
         let same_artist = (!a.is_empty() && !b.is_empty()).then(|| a == b);
         let same_album = album(reference).zip(album(candidate)).map(|(a, b)| a == b);
@@ -99,7 +134,8 @@ impl YTMusic {
         let media_conflict = video(reference)
             .zip(video(candidate))
             .is_some_and(|(x, y)| x != y);
-        let mut score = 45 * u8::from(same_title)
+        let mut score = 35 * u8::from(same_title)
+            + 10 * u8::from(exact_title)
             + 30 * u8::from(same_artist == Some(true))
             + 10 * u8::from(same_album == Some(true))
             + match seconds_apart {
@@ -107,7 +143,12 @@ impl YTMusic {
                 Some(3..=5) => 8,
                 _ => 0,
             };
-        if same_artist == Some(false) || version_conflict || explicit_conflict || media_conflict {
+        if same_artist == Some(false)
+            || seconds_apart.is_some_and(|s| s > 15)
+            || version_conflict
+            || explicit_conflict
+            || media_conflict
+        {
             score = score.min(49);
         }
         TrackMatch {
