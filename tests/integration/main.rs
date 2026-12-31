@@ -28,4 +28,5 @@ mod search;
 mod support;
 mod sync;
 mod tracks;
+mod transfer;
 mod watch;

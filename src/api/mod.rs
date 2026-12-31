@@ -25,6 +25,8 @@ mod profiles;
 mod recap;
 mod search;
 mod tracks;
+mod transfer;
+pub use transfer::PlaylistPreview;
 mod uploads;
 mod watch;
 pub use home::HomeFilter;
