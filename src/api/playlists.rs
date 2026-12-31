@@ -12,7 +12,7 @@ use crate::{
 use crate::{
     Error, Pager, Result, YTMusic,
     content::*,
-    page::{Page, contents, next_token, playlist_token},
+    page::{Page, contents, next_token},
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
@@ -117,7 +117,10 @@ impl YTMusic {
         let response = self.browse_page(&body, crate::decode::Read::Tracks).await?;
         let columns = &playlist_contents(&response)?["twoColumnBrowseResultsRenderer"];
         let section = &columns["secondaryContents"]["sectionListRenderer"];
-        let shelf = &section["contents"][0]["musicPlaylistShelfRenderer"];
+        let shelf = contents(section)?
+            .iter()
+            .find_map(|r| r.get("musicPlaylistShelfRenderer"))
+            .ok_or(Error::Format("playlist.shelf"))?;
         let first =
             &columns["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0];
         let audio = id.starts_with("OLA") && first.is_null();
@@ -145,12 +148,9 @@ impl YTMusic {
         } else {
             contents(shelf)?
         };
-        let mut tracks = Pager::new(self, Value::Null, track_list(rows, mode)?);
-        tracks.follow(
-            Page::Playlist,
-            playlist_token(rows).map(str::to_owned),
-            move |rows| track_list(rows, mode),
-        );
+        let mut tracks = Pager::new(self, body, track_list(rows, mode)?);
+        let (kind, token) = Page::PlaylistShelf.with_inline_token(shelf, rows);
+        tracks.follow(kind, token, move |rows| track_list(rows, mode));
         drop(response);
         // The first page does not count toward the track limit.
         let limit = tracks
@@ -439,11 +439,19 @@ fn edit_result(result: Value) -> PlaylistEdit {
     edit
 }
 
+fn check_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() || title.contains(['<', '>']) {
+        return Err(Error::Invalid("playlist title"));
+    }
+    Ok(())
+}
+
 fn playlist_key(id: &str) -> Result<&str> {
     let key = id.strip_prefix("VL").unwrap_or(id);
-    if key.is_empty() {
+    if key.trim().is_empty() {
         return Err(Error::Invalid("empty playlist ID"));
     }
+    check_id(key, "playlist ID")?;
     Ok(key)
 }
 
@@ -562,9 +570,12 @@ impl YTMusic {
     /// Передай `playlist_id` без префикса `VL`. Для сохранения выбери `LikeStatus::Like`, для
     /// снятия оценки `LikeStatus::Indifferent`.
     pub async fn rate_playlist(&self, id: &str, rating: super::LikeStatus) -> Result<Change> {
-        self.change(rating.endpoint(), &json!({"target":{"playlistId":id}}))
-            .await
-            .map(Change::from)
+        self.change(
+            rating.endpoint(),
+            &json!({"target":{"playlistId":playlist_key(id)?}}),
+        )
+        .await
+        .map(Change::from)
     }
 
     /// Создает плейлист и возвращает его ID.
@@ -578,15 +589,16 @@ impl YTMusic {
         description: &str,
         options: CreatePlaylist<'_>,
     ) -> Result<String> {
-        if title.contains(['<', '>']) {
-            return Err(Error::Invalid("playlist title"));
-        }
+        check_title(title)?;
         let mut body = json!({"title":title,"description":plain_text(description),"privacyStatus":options.privacy});
         if let Some(ids) = options.video_ids {
+            for id in ids {
+                check_id(id, "videoId")?;
+            }
             body["videoIds"] = json!(ids);
         }
         if let Some(id) = options.source_playlist {
-            body["sourcePlaylistId"] = id.into();
+            body["sourcePlaylistId"] = playlist_key(id)?.into();
         }
         let result = self.change("playlist/create", &body).await?;
         string(&result["playlistId"])
@@ -675,6 +687,7 @@ impl YTMusic {
     /// Из ссылки приглашения возьми `list` для `id` и `jct` для `token`. Держи токен в
     /// секрете. Проверь `status` в результате.
     pub async fn join_collaborative_playlist(&self, id: &str, token: &str) -> Result<PlaylistEdit> {
+        check_id(token, "collaboration token")?;
         let action = json!({"action":"ACTION_JOIN_COLLABORATION","joinCollaborationToken":token});
         self.update_playlist(id, vec![action])
             .await
@@ -689,9 +702,7 @@ impl YTMusic {
     pub async fn edit_playlist(&self, id: &str, edit: EditPlaylist<'_>) -> Result<PlaylistEdit> {
         let mut actions = Vec::new();
         if let Some(name) = edit.title {
-            if name.trim().is_empty() {
-                return Err(Error::Invalid("playlist title"));
-            }
+            check_title(name)?;
             actions.push(json!({"action":"ACTION_SET_PLAYLIST_NAME","playlistName":name}));
         }
         if let Some(text) = edit.description {
@@ -710,14 +721,17 @@ impl YTMusic {
             });
         }
         if let Some((entry, next)) = edit.move_item {
+            check_id(entry, "setVideoId")?;
             let mut action = json!({"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":entry});
             if let Some(next) = next {
+                check_id(next, "setVideoId")?;
                 action["movedSetVideoIdSuccessor"] = next.into();
             }
             actions.push(action);
         }
-        if let Some(id) = edit.add_playlist_id.filter(|s| !s.is_empty()) {
-            actions.push(json!({"action":"ACTION_ADD_PLAYLIST","addedFullListId":id}));
+        if let Some(id) = edit.add_playlist_id {
+            actions
+                .push(json!({"action":"ACTION_ADD_PLAYLIST","addedFullListId":playlist_key(id)?}));
         }
         if let Some(sort) = edit.sort_order {
             actions.push(sort.action());
@@ -748,6 +762,7 @@ impl YTMusic {
         let mut seen = HashSet::new();
         let mut actions = Vec::new();
         for &video in video_ids {
+            check_id(video, "videoId")?;
             if !duplicates && !seen.insert(video) {
                 return Err(Error::Invalid("duplicate video ID"));
             }
@@ -757,8 +772,10 @@ impl YTMusic {
             }
             actions.push(item);
         }
-        if let Some(source) = source_playlist.filter(|s| !s.is_empty()) {
-            actions.push(json!({"action":"ACTION_ADD_PLAYLIST","addedFullListId":source}));
+        if let Some(source) = source_playlist {
+            actions.push(
+                json!({"action":"ACTION_ADD_PLAYLIST","addedFullListId":playlist_key(source)?}),
+            );
             if video_ids.is_empty() {
                 actions.push(json!({"action":"ACTION_ADD_VIDEO","addedVideoId":null}));
             }

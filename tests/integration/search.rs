@@ -21,6 +21,56 @@ fn row(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn filtered_search_uses_endpoints_before_translated_headings() {
+    let with_link = |title: &str, endpoint: Value| {
+        let mut item = row(title);
+        let name = &mut item["musicResponsiveListItemRenderer"]["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]
+            ["text"]["runs"][0];
+        name["navigationEndpoint"] = endpoint;
+        item
+    };
+    let song = with_link(
+        "Song",
+        json!({"watchEndpoint":{"videoId":"v",
+            "watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}
+        }}),
+    );
+    let album = with_link("Album", json!({"browseEndpoint":{"browseId":"MPRE1"}}));
+    let page = json!({"contents":{"sectionListRenderer":{"contents":[
+        {"musicShelfRenderer":{"title":{"simpleText":"Alba"},"contents":[album]}},
+        {"musicShelfRenderer":{"title":{"simpleText":"Unrelated"},"contents":[row("Other")]}},
+        {"musicShelfRenderer":{"title":{"runs":[{"text":"الأغاني"}]},"contents":[song]}}
+    ]}}})
+    .to_string();
+    let (yt, server) = mock(&[&page, &page]).await;
+    for filter in [Filter::Songs, Filter::Albums] {
+        let items = yt
+            .search(
+                "a",
+                SearchOptions {
+                    filter: Some(filter),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        match (&filter, &items[0]) {
+            (Filter::Songs, Card::Song(s)) => {
+                assert_eq!(s.video_id.as_deref(), Some("v"));
+                assert_eq!(s.category.as_deref(), Some("الأغاني"));
+            }
+            (Filter::Albums, Card::Album(a)) => {
+                assert_eq!(a.browse_id.as_deref(), Some("MPRE1"));
+                assert_eq!(a.category.as_deref(), Some("Alba"));
+            }
+            _ => panic!("wrong shelf"),
+        }
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn filtered_search_skips_other_localized_shelves_and_keeps_whole_pages() {
     let shelf = |title: &str| {
         json!({"musicShelfRenderer":{"title":{"runs":[{"text":title}]},"contents":[row("A")],
@@ -62,26 +112,26 @@ fn search_page(label: &str, category: &str) -> String {
 
 #[tokio::test]
 async fn search_recognizes_songs_in_every_supported_language() {
-    for (lang, label) in [
-        ("ar", "أغنية"),
-        ("cs", "Skladba"),
-        ("de", "Titel"),
-        ("en", "Song"),
-        ("es", "Canción"),
-        ("fr", "Titre"),
-        ("hi", "गीत"),
-        ("it", "Brano"),
-        ("ja", "曲"),
-        ("ko", "노래"),
-        ("nl", "Nummer"),
-        ("pt", "Música"),
-        ("ru", "Песня"),
-        ("tr", "Şarkı"),
-        ("ur", "نغمہ"),
-        ("zh_CN", "歌曲"),
-        ("zh_TW", "歌曲"),
+    for (lang, label, heading) in [
+        ("ar", "أغنية", "الأغاني"),
+        ("cs", "Skladba", "Skladby"),
+        ("de", "Titel", "Titel"),
+        ("en", "Song", "Songs"),
+        ("es", "Canción", "Canciones"),
+        ("fr", "Titre", "Titres"),
+        ("hi", "गीत", "गाने"),
+        ("it", "Brano", "Brani"),
+        ("ja", "曲", "曲"),
+        ("ko", "노래", "노래"),
+        ("nl", "Nummer", "Nummers"),
+        ("pt", "Música", "Músicas"),
+        ("ru", "Песня", "Треки"),
+        ("tr", "Şarkı", "Şarkılar"),
+        ("ur", "نغمہ", "گانے"),
+        ("zh_CN", "歌曲", "歌曲"),
+        ("zh_TW", "歌曲", "歌曲"),
     ] {
-        let page = search_page(label, label);
+        let page = search_page(label, heading);
         let (addr, server) = serve(&[&page], lang, None).await;
         let yt = client(addr, lang, None, None);
         let options = SearchOptions {
@@ -836,7 +886,7 @@ async fn top_results_keep_album_playlist_and_episode_links() {
     head["subtitle"]["runs"][4]["text"] = json!("1:02:03");
     head["contents"] =
         json!([{"messageRenderer":{"text":{"runs":[{"text":"Tracks"}]}}},row("Song")]);
-    let playlist = card("Плейлист", "VLmix", json!({"text":"Owner"}));
+    let playlist = card("Lista de reproducción", "VLmix", json!({"text":"Owner"}));
     let mut episode = card("выпуск", "MPED1", json!({"text":"Monday"}));
     episode["musicCardShelfRenderer"]["thumbnailOverlay"] = json!({
         "musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{

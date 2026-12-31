@@ -59,13 +59,14 @@ impl Labels {
         )
     }
 
-    pub fn matches(&self, kind: &str, title: &str) -> bool {
+    pub fn matches(&self, kind: &str, title: &str, single_shelf: bool) -> bool {
         let lower = title.to_lowercase();
         let Some(i) = KINDS.iter().position(|&k| k == kind) else {
             return false;
         };
-        let word = self.kinds[i];
-        lower.contains(word) || Self::alias(word, &lower)
+        let matches = |word: &str| lower.contains(word) || Self::alias(word, &lower);
+        // A server-filtered shelf may use an unfamiliar plural or a completely different word.
+        matches(self.kinds[i]) || (single_shelf && !self.kinds.iter().any(|word| matches(word)))
     }
 
     pub fn kind(&self, title: &str) -> &'static str {
@@ -209,8 +210,20 @@ pub(crate) fn seconds_label(value: &str) -> Option<u64> {
 
 pub(crate) fn album_kind(label: &str) -> AlbumKind {
     match label.trim().to_lowercase().as_str() {
-        "single" | "сингл" => AlbumKind::Single,
-        "ep" | "мини-альбом" => AlbumKind::Ep,
+        "single"
+        | "сингл"
+        | "أغنية منفردة"
+        | "singl"
+        | "सिंगल"
+        | "singolo"
+        | "シングル"
+        | "싱글"
+        | "واحد"
+        | "单曲"
+        | "單曲" => AlbumKind::Single,
+        "ep" | "мини-альбом" | "ألبوم قصير" | "ईपी" | "迷你专辑" => {
+            AlbumKind::Ep
+        }
         "compilation" | "сборник" => AlbumKind::Compilation,
         name if Labels::ALL
             .iter()

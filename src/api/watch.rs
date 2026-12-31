@@ -129,9 +129,7 @@ impl YTMusic {
         let mut last = HashMap::new();
         let mut unique = Vec::new();
         for (i, &id) in video_ids.iter().enumerate() {
-            if id.is_empty() || id.contains(char::is_whitespace) {
-                return Err(Error::Invalid("video_ids"));
-            }
+            check_id(id, "video_ids")?;
             if last.insert(id, i).is_none() {
                 unique.push(id);
             }
@@ -197,6 +195,9 @@ impl YTMusic {
         with_filters: bool,
     ) -> Result<(Queue, Vec<RadioFilter>)> {
         let video = options.video_id.filter(|v| !v.is_empty());
+        if let Some(id) = video {
+            check_id(id, "videoId")?;
+        }
         let playlist = options
             .playlist_id
             .filter(|v| !v.is_empty())

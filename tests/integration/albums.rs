@@ -32,8 +32,25 @@ fn album_kind_uses_localized_labels_and_preserves_unknown_text() {
     ] {
         assert_eq!(kind(label), Some(AlbumKind::Album), "{label}");
     }
-    assert_eq!(kind("Сингл"), Some(AlbumKind::Single));
-    assert_eq!(kind("EP"), Some(AlbumKind::Ep));
+    for label in [
+        "Single",
+        "Сингл",
+        "أغنية منفردة",
+        "Singl",
+        "सिंगल",
+        "Singolo",
+        "シングル",
+        "싱글",
+        "واحد",
+        "单曲",
+        "單曲",
+    ] {
+        assert_eq!(kind(label), Some(AlbumKind::Single), "{label}");
+    }
+    for label in ["EP", "Ep", "мини-альбом", "ألبوم قصير", "ईपी", "迷你专辑"]
+    {
+        assert_eq!(kind(label), Some(AlbumKind::Ep), "{label}");
+    }
     assert_eq!(kind("Сборник"), Some(AlbumKind::Compilation));
     assert_eq!(
         kind(" New Type "),

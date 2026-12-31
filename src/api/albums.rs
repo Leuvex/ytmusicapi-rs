@@ -19,6 +19,7 @@ impl YTMusic {
     /// Передай `audio_playlist_id` без URL. Если на странице нет ссылки на альбом, получишь
     /// `Ok(None)`. Найденную строку можно передать в `get_album`.
     pub async fn get_album_browse_id(&self, audio_playlist_id: &str) -> Result<Option<String>> {
+        check_id(audio_playlist_id, "audio playlist ID")?;
         let page = self.playlist_html(audio_playlist_id).await?;
         Ok(album_id(&page))
     }
@@ -29,9 +30,10 @@ impl YTMusic {
     /// `get_album_browse_id`. В `duration_seconds` входит сумма известных длительностей из
     /// `tracks`.
     pub async fn get_album(&self, id: &str) -> Result<Album> {
-        if !id.starts_with("MPRE") {
+        if !id.starts_with("MPRE") || id == "MPRE" {
             return Err(Error::Invalid("album ID must start with MPRE"));
         }
+        check_id(id, "album ID")?;
         album_page(
             id,
             &self

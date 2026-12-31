@@ -316,7 +316,10 @@ impl Collection {
         if first && let Some((head, tail)) = rows.split_first() {
             let skip = match self {
                 // The create button is optional. A real card can be first.
-                Playlists | Podcasts => tile_browse_id(&head[TILE]).is_none(),
+                Playlists => {
+                    tile_playlist_id(&head[TILE]).is_none() && tile_browse_id(&head[TILE]).is_none()
+                }
+                Podcasts => tile_browse_id(&head[TILE]).is_none(),
                 Songs | Uploads => {
                     head[ROW]["thumbnail"]["musicIconBadgeRenderer"]["icon"]["iconType"]
                         == "MUSIC_SHUFFLE"

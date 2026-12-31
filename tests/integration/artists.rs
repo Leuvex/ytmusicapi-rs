@@ -8,6 +8,58 @@
 use super::*;
 
 #[tokio::test]
+async fn artist_uses_shelf_links_and_keeps_localized_years_out_of_release_types() {
+    let shelf = |heading: &str, link: &str, kind: &str, id: &str, label: &str| {
+        json!({"musicCarouselShelfRenderer":{
+            "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":heading,
+                "navigationEndpoint":{"browseEndpoint":{"browseId":link}}}]}}},
+            "contents":[{"musicTwoRowItemRenderer":{
+                "title":{"runs":[{"text":"Item","navigationEndpoint":{"browseEndpoint":{"browseId":id,
+                    "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":kind}}
+                }}}]},"subtitle":{"runs":[{"text":label}]}
+            }}]
+        }})
+    };
+    let mut page = sections(json!([
+        shelf(
+            "नई सूची",
+            "MPAD1",
+            "MUSIC_PAGE_TYPE_ALBUM",
+            "MPRE1",
+            "2025年"
+        ),
+        shelf(
+            "Singly a\u{a0}EP",
+            "MPAD2",
+            "MUSIC_PAGE_TYPE_ALBUM",
+            "MPRE2",
+            "Singl"
+        ),
+        shelf("Benzer sanatçılar", "", "MUSIC_PAGE_TYPE_ARTIST", "UC2", ""),
+        shelf("Featured on", "", "MUSIC_PAGE_TYPE_PLAYLIST", "VLother", ""),
+        shelf(
+            "Playlists by Artist",
+            "UC1",
+            "MUSIC_PAGE_TYPE_PLAYLIST",
+            "VLown",
+            ""
+        )
+    ]));
+    page["header"] = json!({"musicImmersiveHeaderRenderer":{"title":{"runs":[{"text":"Artist"}]}}});
+    let (yt, server) = mock(&[&page.to_string()]).await;
+    let page = yt.get_artist("UC1").await.unwrap();
+    assert_eq!(page.albums.results[0].year.as_deref(), Some("2025"));
+    assert!(page.albums.results[0].kind().is_none());
+    assert_eq!(page.singles.results[0].kind(), Some(AlbumKind::Single));
+    assert_eq!(page.related.results[0].browse_id.as_deref(), Some("UC2"));
+    assert_eq!(
+        page.playlists.results[0].playlist_id.as_deref(),
+        Some("own")
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn monthly_listeners_keep_the_full_display_text() {
     let page = |count: Value| {
         let mut page = sections(json!([]));

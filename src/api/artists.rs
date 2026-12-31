@@ -9,7 +9,7 @@ use crate::{Album, ArtistPage, Change, Track, cards::parse};
 use crate::{
     Error, Result, YTMusic,
     content::*,
-    page::{Page, contents, playlist_token, section_list},
+    page::{Page, contents, section_list},
 };
 use serde_json::{Value, json};
 
@@ -21,6 +21,7 @@ impl YTMusic {
     /// нужен `channel_id` исполнителя.
     pub async fn get_artist(&self, channel_id: &str) -> Result<ArtistPage> {
         let id = channel_id.strip_prefix("MPLA").unwrap_or(channel_id);
+        check_id(id, "channel ID")?;
         let response = self
             .browse_page(&json!({"browseId":id}), crate::decode::Read::Tracks)
             .await?;
@@ -90,9 +91,7 @@ impl YTMusic {
         let Some(id) = &songs.browse_id else {
             return Ok(songs.results.clone());
         };
-        if id.trim().is_empty() {
-            return Err(Error::Invalid("artist.songs.browseId"));
-        }
+        check_id(id, "artist.songs.browseId")?;
         let mut body = json!({"browseId":id});
         if let Some(params) = &songs.params {
             body["params"] = params.as_str().into();
@@ -120,13 +119,7 @@ impl YTMusic {
         let rows = contents(shelf)?;
         let parse = |rows: &[Value]| track_list(rows, TrackList::Regular);
         let mut tracks = parse(rows)?;
-        let (kind, token) = match playlist_token(rows) {
-            Some(token) => (Page::Playlist, Some(token.to_owned())),
-            None => {
-                let token = kind.token(shelf);
-                (kind, token)
-            }
-        };
+        let (kind, token) = kind.with_inline_token(shelf, rows);
         drop(response);
         self.extend(
             kind,
@@ -152,6 +145,7 @@ impl YTMusic {
         limit: Option<usize>,
         order: Option<&str>,
     ) -> Result<Vec<Album>> {
+        check_id(channel_id, "channel ID")?;
         let body = json!({"browseId":channel_id,"params":params});
         let (mut albums, token) = {
             let response = self.post("browse", &body, None).await?;
@@ -209,16 +203,17 @@ pub(super) fn artist_albums(rows: &[Value]) -> Result<Vec<Album>> {
         .filter_map(|r| r.get(TILE))
         .map(|v| {
             let name = title(v);
-            let id = browse_id(name)
-                .as_str()
-                .ok_or(Error::Format("artist.album.browseId"))?;
+            let id = tile_browse_id(v).ok_or(Error::Format("artist.album.browseId"))?;
             let runs = list(&v["subtitle"]["runs"]);
+            let label = runs.first().and_then(|run| run["text"].as_str());
+            let year = label.and_then(year);
             let mut album = Album {
                 browse_id: Some(id.to_owned()),
                 title: string(&name["text"]),
                 thumbnails: images(thumbnails(v)),
                 audio_playlist_id: string(menu_playlist_id(v)),
-                kind: runs.first().and_then(|run| string(&run["text"])),
+                kind: label.filter(|_| year.is_none()).map(str::to_owned),
+                year: year.map(str::to_owned),
                 ..Default::default()
             };
             album_runs(&mut album, runs.get(2..).unwrap_or_default(), false);
@@ -233,6 +228,7 @@ impl YTMusic {
     /// Возьми `channel_id` из ответа `get_artist`. Состояние подписки можно проверить по полю
     /// `subscribed` при повторном запросе страницы.
     pub async fn subscribe_artist(&self, id: &str) -> Result<Change> {
+        check_id(id, "channel ID")?;
         self.change("subscription/subscribe", &json!({"channelIds":[id]}))
             .await
             .map(Change::from)
@@ -243,6 +239,12 @@ impl YTMusic {
     /// Передай срез ID каналов. Для одного исполнителя достаточно `&[channel_id]`. Обнови
     /// `get_library_subscriptions`, чтобы проверить результат.
     pub async fn unsubscribe_artists(&self, ids: &[&str]) -> Result<Change> {
+        if ids.is_empty() {
+            return Err(Error::Invalid("channel IDs"));
+        }
+        for id in ids {
+            check_id(id, "channel ID")?;
+        }
         self.change("subscription/unsubscribe", &json!({"channelIds":ids}))
             .await
             .map(Change::from)

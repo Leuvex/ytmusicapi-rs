@@ -54,6 +54,7 @@ impl YTMusic {
     /// признак сохранения в `saved`. При `limit: None` клиент читает все доступные страницы.
     pub async fn get_podcast(&self, playlist_id: &str, limit: Option<usize>) -> Result<Podcast> {
         let id = playlist_id.strip_prefix("MPSP").unwrap_or(playlist_id);
+        check_id(id, "podcast ID")?;
         let body = json!({"browseId":format!("MPSP{id}")});
         let response = self.post("browse", &body, None).await?;
         let (mut out, header, second) = podcast_page(&response)?;
@@ -121,6 +122,7 @@ impl YTMusic {
     /// прослушивания.
     pub async fn get_episode(&self, video_id: &str) -> Result<Episode> {
         let id = video_id.strip_prefix("MPED").unwrap_or(video_id);
+        check_id(id, "episode ID")?;
         let response = self.browse(&format!("MPED{id}")).await?;
         let (mut out, header, second) = podcast_page(&response)?;
         let progress = &header["progress"]["musicPlaybackProgressRenderer"];

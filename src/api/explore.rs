@@ -12,7 +12,7 @@ use crate::{
 use crate::{
     Error, Result, Section, SectionContents, YTMusic,
     content::*,
-    page::{Page, contents, playlist_token, section_list},
+    page::{Page, contents, section_list},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -128,13 +128,7 @@ impl YTMusic {
                 .collect::<Vec<_>>())
         };
         let mut items = parse(rows)?;
-        let inline = playlist_token(rows);
-        let kind = if inline.is_some() {
-            Page::Playlist
-        } else {
-            Page::Grid
-        };
-        let token = inline.map(str::to_owned).or_else(|| Page::Grid.token(grid));
+        let (kind, token) = Page::Grid.with_inline_token(grid, rows);
         drop(data);
         self.extend(
             kind,
@@ -171,12 +165,7 @@ fn personal_mix(v: &Value) -> Option<Value> {
     {
         return None;
     }
-    let id = [v, title(v)]
-        .into_iter()
-        .find_map(|row| browse_id(row).as_str()?.strip_prefix("VL"))
-        .or_else(|| playlist_id(&v["navigationEndpoint"]))
-        .or_else(|| playlist_id(play(&v["thumbnailOverlay"])))
-        .filter(|id| !id.is_empty())?;
+    let id = tile_playlist_id(v)?;
     Some(json!({"title":text(&v["title"])?, "playlistId":id, "thumbnails":thumbnails(v)}))
 }
 

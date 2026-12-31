@@ -8,6 +8,102 @@
 use super::*;
 
 #[tokio::test]
+async fn playlist_switches_between_inline_and_shelf_continuations() {
+    let marker = |token| json!({"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":token}}}});
+    let shelf = |name, token| json!({"contents":[track(name)],"continuations":[{"nextContinuationData":{"continuation":token}}]});
+    let first = |list: Value| {
+        json!({"contents":{"twoColumnBrowseResultsRenderer":{"secondaryContents":{"sectionListRenderer":{
+        "contents":[{"messageRenderer":{}},{"musicPlaylistShelfRenderer":list}]
+    }}}}}).to_string()
+    };
+    let inline = first(json!({"contents":[track("1"),marker("one")]}));
+    let other = first(shelf("2", "two"));
+    let middle =
+        json!({"continuationContents":{"musicPlaylistShelfContinuation":shelf("2", "two")}})
+            .to_string();
+    let last = json!({"onResponseReceivedActions":[{"appendContinuationItemsAction":{
+        "continuationItems":[track("3"),marker("three")]
+    }}]})
+    .to_string();
+    let end = json!({"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[track("4")]}}}).to_string();
+    let (yt, server) = mock(&[&inline, &middle, &last, &end, &other, &end]).await;
+    let list = yt.get_playlist("OLA1", Default::default()).await.unwrap();
+    assert_eq!(
+        list.tracks
+            .iter()
+            .filter_map(|t| t.title.as_deref())
+            .collect::<Vec<_>>(),
+        ["1", "2", "3", "4"]
+    );
+    let mut page = yt.get_playlist_page("OLA1").await.unwrap();
+    assert!(page.next_page().await.unwrap());
+    assert_eq!(page.items[0].title.as_deref(), Some("4"));
+    assert!(!page.has_next());
+    let calls = server.await.unwrap();
+    assert_eq!(calls[1].1["continuation"], "one");
+    for i in [2, 5] {
+        assert!(calls[i].0.ends_with("continuation=two"));
+        assert_eq!(calls[i].1["browseId"], "VLOLA1");
+    }
+    assert_eq!(calls[3].1["continuation"], "three");
+}
+
+#[tokio::test]
+async fn invalid_playlist_inputs_never_reach_the_server() {
+    let (addr, assert_offline) = watch_connections();
+    let yt = client(addr, "ru", Some(browser()), None);
+    for name in ["", " \t", "a<b"] {
+        assert!(matches!(
+            yt.create_playlist(name, "", Default::default()).await,
+            Err(Error::Invalid("playlist title"))
+        ));
+        let edit = EditPlaylist {
+            title: Some(name),
+            ..Default::default()
+        };
+        assert!(matches!(
+            yt.edit_playlist("PL", edit).await,
+            Err(Error::Invalid("playlist title"))
+        ));
+    }
+    for id in ["  ", "VL ", "bad id"] {
+        assert!(matches!(
+            yt.get_playlist(id, Default::default()).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            yt.delete_playlist(id).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            yt.add_playlist_items("PL", &["v", id], None, false).await,
+            Err(Error::Invalid(_))
+        ));
+        let create = CreatePlaylist {
+            source_playlist: Some(id),
+            ..Default::default()
+        };
+        assert!(matches!(
+            yt.create_playlist("Good", "", create).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    let edit = EditPlaylist {
+        move_item: Some(("valid", Some(""))),
+        ..Default::default()
+    };
+    assert!(matches!(
+        yt.edit_playlist("PL", edit).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.join_collaborative_playlist("PL", " ").await,
+        Err(Error::Invalid(_))
+    ));
+    assert_offline();
+}
+
+#[tokio::test]
 async fn keeps_duplicate_tracks_and_uses_body_continuations() {
     let track = json!({"musicResponsiveListItemRenderer":{"flexColumns":[
         {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"one","navigationEndpoint":{"watchEndpoint":{"videoId":"A"}}}]}}}

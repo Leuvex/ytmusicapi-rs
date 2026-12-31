@@ -25,6 +25,7 @@ pub(crate) fn contents(section: &Value) -> Result<&[Value]> {
         .ok_or(Error::Format("section.contents"))
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Page {
     Home,
     Search,
@@ -51,6 +52,14 @@ fn token_for<'a>(page: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 impl Page {
+    pub(crate) fn with_inline_token(self, page: &Value, rows: &[Value]) -> (Self, Option<String>) {
+        if let Some(token) = playlist_token(rows) {
+            return (Self::Playlist, Some(token.to_owned()));
+        }
+        let token = self.token(page);
+        (self, token)
+    }
+
     pub(crate) fn token(&self, page: &Value) -> Option<String> {
         if matches!(self, Self::Suggestions) {
             return token_for(page, "reloadContinuationData")
@@ -72,7 +81,7 @@ impl Page {
     }
 }
 
-pub(crate) fn playlist_token(rows: &[Value]) -> Option<&str> {
+fn playlist_token(rows: &[Value]) -> Option<&str> {
     let endpoint = &rows.last()?["continuationItemRenderer"]["continuationEndpoint"];
     endpoint["continuationCommand"]["token"]
         .as_str()
@@ -113,38 +122,47 @@ impl Cursor {
         if self.seen.contains(token) {
             return Err(Error::PaginationLoop);
         }
-        let route = match self.kind {
-            Page::Shelf | Page::Suggestions => Some(("browse", "musicShelfContinuation")),
-            Page::PlaylistShelf => Some(("browse", "musicPlaylistShelfContinuation")),
-            Page::Queue { .. } | Page::Radio => Some(("next", "playlistPanelContinuation")),
-            Page::Grid => Some(("browse", "gridContinuation")),
-            Page::Home => Some(("browse", "sectionListContinuation")),
-            Page::Search => Some(("search", "musicShelfContinuation")),
-            Page::Playlist => None,
+        let (endpoint, key) = match self.kind {
+            Page::Shelf | Page::Suggestions => ("browse", "musicShelfContinuation"),
+            Page::Playlist | Page::PlaylistShelf => ("browse", "musicPlaylistShelfContinuation"),
+            Page::Queue { .. } | Page::Radio => ("next", "playlistPanelContinuation"),
+            Page::Grid => ("browse", "gridContinuation"),
+            Page::Home => ("browse", "sectionListContinuation"),
+            Page::Search => ("search", "musicShelfContinuation"),
         };
-        // These are opaque server tokens. Only URL parameters need query encoding.
-        let response = if let Some((endpoint, _)) = route {
-            client.post(endpoint, body, Some(token)).await?
-        } else {
+        // A trailing continuation item uses a body token; a shelf token goes in the URL.
+        let response = if matches!(self.kind, Page::Playlist) {
             client
-                .post("browse", &json!({"continuation":token}), None)
+                .post(endpoint, &json!({"continuation":token}), None)
                 .await?
+        } else {
+            client.post(endpoint, body, Some(token)).await?
         };
-        let (rows, next) = if let Some((_, key)) = route {
+        let playlist = matches!(self.kind, Page::Playlist | Page::PlaylistShelf);
+        let (rows, kind, next) = if playlist
+            && let Some(rows) = crate::content::list(&response["onResponseReceivedActions"])
+                .iter()
+                .find_map(|action| {
+                    action["appendContinuationItemsAction"]["continuationItems"].as_array()
+                }) {
+            (
+                rows,
+                Page::Playlist,
+                playlist_token(rows).map(str::to_owned),
+            )
+        } else {
             let page = &response["continuationContents"][key];
             let rows = page
                 .get("contents")
                 .or_else(|| page.get("items"))
                 .and_then(Value::as_array)
                 .ok_or(Error::Format("continuation.items"))?;
-            (rows, self.kind.token(page))
-        } else {
-            let rows = crate::content::list(&response["onResponseReceivedActions"])
-                .iter()
-                .find_map(|action| action.get("appendContinuationItemsAction"))
-                .and_then(|append| append["continuationItems"].as_array())
-                .ok_or(Error::Format("playlist.continuationItems"))?;
-            (rows, playlist_token(rows).map(str::to_owned))
+            let (kind, next) = if playlist {
+                Page::PlaylistShelf.with_inline_token(page, rows)
+            } else {
+                (self.kind, self.kind.token(page))
+            };
+            (rows, kind, next)
         };
         let items = parse(rows)?;
         // Commit only after decoding succeeds so a failed or cancelled read can be retried.
@@ -164,6 +182,7 @@ impl Cursor {
                 .any(|key| row.get(*key).is_some())
             })
         {
+            self.kind = kind;
             self.token = next;
         }
         Ok(items)

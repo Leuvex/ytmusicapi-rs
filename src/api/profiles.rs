@@ -57,6 +57,7 @@ impl YTMusic {
         key: &str,
         parse: fn(&Value) -> Result<Value>,
     ) -> Result<Vec<T>> {
+        check_id(id, "channel ID")?;
         let response = self
             .post("browse", &json!({"browseId":id,"params":params}), None)
             .await?;

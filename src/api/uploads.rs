@@ -94,6 +94,7 @@ impl YTMusic {
         id: &str,
         limit: Option<usize>,
     ) -> Result<Vec<Track>> {
+        check_id(id, "artist ID")?;
         self.library(id, Collection::Uploads, limit, None, false, uploaded_tracks)
             .await
     }
@@ -143,9 +144,7 @@ impl YTMusic {
         let entity = id
             .strip_prefix("FEmusic_library_privately_owned_release_detail")
             .unwrap_or(id);
-        if entity.is_empty() {
-            return Err(Error::Invalid("entity ID"));
-        }
+        check_id(entity, "entity ID")?;
         let result = self
             .change(
                 "music/delete_privately_owned_entity",

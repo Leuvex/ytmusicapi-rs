@@ -8,6 +8,92 @@
 use super::*;
 
 #[tokio::test]
+async fn library_reads_playlist_links_from_play_commands_including_the_first_tile() {
+    let play = json!({"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"First"}]},
+        "navigationEndpoint":{"watchEndpoint":{"playlistId":"one"}}}});
+    let browse = json!({"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Second",
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"VLtwo"}}}]},
+        "navigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"other"}}}});
+    let title = json!({"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Third",
+        "navigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"three"}}}]}}});
+    let page = sections(json!([{"gridRenderer":{"items":[play,browse,title]}}])).to_string();
+    let broken = sections(json!([{"gridRenderer":{"items":[browse,{"musicTwoRowItemRenderer":{"navigationEndpoint":{"watchEndpoint":{"playlistId":""}}}}]}}])).to_string();
+    let (yt, server) = signed(&[&page, &broken]).await;
+    let items = yt.get_library_playlists(None).await.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .filter_map(|p| p.playlist_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["one", "two", "three"]
+    );
+    assert!(matches!(
+        yt.get_library_playlists(None).await,
+        Err(Error::Format("playlist.browseId"))
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_catalog_and_account_inputs_do_not_send_requests() {
+    let (addr, assert_offline) = watch_connections();
+    let yt = client(addr, "ru", Some(browser()), None);
+    assert!(matches!(
+        yt.search("  ", Default::default()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.get_song(" ", None).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.rate_song("a b", LikeStatus::Like).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.get_watch_playlist(WatchOptions {
+            video_id: Some(" "),
+            ..Default::default()
+        })
+        .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.get_album("MPRE ").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.get_artist("MPLA").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.get_podcast("MPSP", Some(1)).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.get_episode("MPED ").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.subscribe_artist(" ").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.unsubscribe_artists(&[]).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.unsubscribe_artists(&["UC1", " "]).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        yt.delete_upload_entity(" ").await,
+        Err(Error::Invalid(_))
+    ));
+    assert_offline();
+}
+
+#[tokio::test]
 async fn signed_home_and_artist_preferences() {
     let header = json!({"accountName":{"runs":[{"text":"Account"}]},"accountPhoto":{"thumbnails":[{"url":"photo"}]}});
     let info = json!({"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":{"activeAccountHeaderRenderer":header}}}}}]}).to_string();

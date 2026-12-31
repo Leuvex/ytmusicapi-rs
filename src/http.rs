@@ -228,6 +228,7 @@ impl YTMusic {
     }
 
     pub(crate) async fn browse(&self, id: &str) -> Result<Value> {
+        crate::content::check_id(id, "browseId")?;
         self.post("browse", &json!({"browseId":id}), None).await
     }
 

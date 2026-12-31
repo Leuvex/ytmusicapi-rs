@@ -71,6 +71,14 @@ pub(crate) fn text(value: &Value) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+// Opaque IDs can contain punctuation; only reject missing or whitespace-separated values.
+pub(crate) fn check_id(id: &str, field: &'static str) -> Result<()> {
+    if id.is_empty() || id.contains(char::is_whitespace) {
+        return Err(Error::Invalid(field));
+    }
+    Ok(())
+}
+
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -193,6 +201,12 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
 }
 
+pub(crate) fn year(label: &str) -> Option<&str> {
+    let label = label.trim();
+    let value = label.strip_suffix(['年', '년']).unwrap_or(label).trim_end();
+    (value.len() == 4 && digits(value)).then_some(value)
+}
+
 pub(crate) fn duration(text: &str) -> Option<u64> {
     if !text.contains(':') || !text.split(':').all(digits) {
         return None;
@@ -221,8 +235,8 @@ pub(crate) fn song_runs(out: &mut Track, runs: &[Value], skip_type: bool) {
                 out.duration_seconds = Some(seconds);
                 continue;
             }
-            if text.len() == 4 && digits(text) {
-                out.year = Some(text.into());
+            if let Some(y) = year(text) {
+                out.year = Some(y.into());
                 continue;
             }
             if let Some(n) = views(text) {
@@ -312,11 +326,11 @@ pub(crate) fn album(v: &Value) -> Value {
         "audioPlaylistId":playlist_id(play(&v["thumbnailOverlay"])),"thumbnails":thumbnails(v),
         "isExplicit":explicit(&v["subtitleBadges"])});
     if let Some(label) = runs[0]["text"].as_str().filter(|s| !s.is_empty()) {
-        if digits(label) {
-            item["year"] = label.into();
+        if let Some(y) = year(label) {
+            item["year"] = y.into();
         } else {
             item["type"] = label.into();
-            if let Some(year) = runs[2]["text"].as_str().filter(|s| digits(s)) {
+            if let Some(year) = runs[2]["text"].as_str().and_then(year) {
                 item["year"] = year.into();
             }
         }
@@ -344,10 +358,26 @@ pub(crate) fn tile_browse_id(tile: &Value) -> Option<&str> {
         .find_map(|source| browse_id(source).as_str().filter(|id| !id.is_empty()))
 }
 
+pub(crate) fn tile_playlist_id(tile: &Value) -> Option<&str> {
+    let links = [title(tile), tile];
+    links
+        .into_iter()
+        .find_map(|v| {
+            browse_id(v)
+                .as_str()?
+                .strip_prefix("VL")
+                .filter(|id| !id.is_empty())
+        })
+        .or_else(|| {
+            links
+                .into_iter()
+                .find_map(|v| playlist_id(&v["navigationEndpoint"]).filter(|id| valid_id(id)))
+        })
+        .or_else(|| playlist_id(play(&tile["thumbnailOverlay"])).filter(|id| valid_id(id)))
+}
+
 pub(crate) fn playlist(v: &Value, chart: bool) -> Result<Value> {
-    let id = tile_browse_id(v)
-        .and_then(|id| id.strip_prefix("VL"))
-        .ok_or(Error::Format("playlist.browseId"))?;
+    let id = tile_playlist_id(v).ok_or(Error::Format("playlist.browseId"))?;
     let mut item = json!({"title":title(v)["text"],"playlistId":id,"thumbnails":thumbnails(v)});
     if chart {
         return Ok(item);
@@ -610,13 +640,42 @@ pub(crate) fn channel_sections(
     for row in rows {
         let shelf = &row["musicCarouselShelfRenderer"];
         let header = title(&shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]);
-        let Some(key) = header["text"]
+        let tile = &shelf["contents"][0][TILE];
+        let label = tile["subtitle"]["runs"][0]["text"]
             .as_str()
-            .and_then(|text| labels.channel(text))
-        else {
-            continue;
+            .unwrap_or_default();
+        let link = browse_id(header).as_str().filter(|id| !id.is_empty());
+        // A playlist carousel without a link can be "Featured on", not the artist's own lists.
+        let key = match page_type(title(tile)).or_else(|| page_type(tile)) {
+            Some("MUSIC_PAGE_TYPE_ARTIST") => "related",
+            Some("MUSIC_PAGE_TYPE_PLAYLIST") if link.is_some() => "playlists",
+            Some("MUSIC_PAGE_TYPE_ALBUM") if year(label).is_some() => "albums",
+            Some("MUSIC_PAGE_TYPE_ALBUM")
+                if matches!(
+                    crate::locale::album_kind(label),
+                    crate::AlbumKind::Single | crate::AlbumKind::Ep
+                ) =>
+            {
+                "singles"
+            }
+            None if link.is_some_and(|id| id.starts_with("VL"))
+                && tile["navigationEndpoint"]["watchEndpoint"]["videoId"].is_string() =>
+            {
+                "videos"
+            }
+            _ => {
+                let Some(key) = header["text"]
+                    .as_str()
+                    .and_then(|text| labels.channel(text))
+                else {
+                    continue;
+                };
+                key
+            }
         };
-        if out.get(key).is_some() {
+        if out.get(key).is_some()
+            && !(key == "playlists" && link.is_some() && out[key]["browseId"].is_null())
+        {
             continue;
         }
         let renderer = if key == "episodes" { EPISODE } else { TILE };

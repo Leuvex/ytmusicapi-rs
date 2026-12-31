@@ -11,7 +11,7 @@ use crate::{
 };
 use crate::{
     Error, Result, Section, YTMusic,
-    content::{images, list, mixed, text, title},
+    content::{check_id, images, list, mixed, text, title},
     page::contents,
 };
 use serde_json::{Value, json};
@@ -22,9 +22,7 @@ impl YTMusic {
     /// Передай строку `related` из `get_watch_playlist`. Если сервис вернул `None`, пропусти
     /// запрос.
     pub async fn get_song_related(&self, id: &str) -> Result<Vec<Section>> {
-        if id.is_empty() {
-            return Err(Error::Invalid("empty related ID"));
-        }
+        check_id(id, "empty related ID")?;
         let response = self.browse(id).await?;
         mixed(contents(&response["contents"]["sectionListRenderer"])?)
     }
@@ -34,7 +32,7 @@ impl YTMusic {
     /// Используй `credits_browse_id` трека с префиксом `MPTC`. В каждой группе есть заголовок
     /// `localized_title` и список имен `data`. Остальные группы собраны в `other_sections`.
     pub async fn get_song_credits(&self, id: &str) -> Result<Credits> {
-        if !id.starts_with("MPTC") {
+        if !id.starts_with("MPTC") || id == "MPTC" {
             return Err(Error::Invalid("credits ID must start with MPTC"));
         }
         let response = self.browse(id).await?;
@@ -75,6 +73,7 @@ impl YTMusic {
         id: &str,
         signature_timestamp: Option<u64>,
     ) -> Result<SongDetails> {
+        check_id(id, "videoId")?;
         let stamp = signature_timestamp.filter(|&n| n > 0).unwrap_or_else(|| {
             (time::OffsetDateTime::now_utc().unix_timestamp() / 86400 - 1).max(0) as u64
         });
@@ -172,9 +171,7 @@ impl YTMusic {
     /// При отсутствии текста получишь `Ok(None)`. Запрос меток с браузерной сессией
     /// выполняется без данных аккаунта.
     pub async fn get_lyrics(&self, id: &str, timestamps: bool) -> Result<Option<Lyrics>> {
-        if id.is_empty() {
-            return Err(Error::Invalid("empty lyrics ID"));
-        }
+        check_id(id, "empty lyrics ID")?;
         let data = if timestamps {
             let mut context = self.context.clone();
             if self.browser_session() {
@@ -333,6 +330,7 @@ impl YTMusic {
     /// Передай `video_id`. Значение `LikeStatus::Indifferent` снимает оценку. После изменения
     /// можно проверить список через `get_liked_songs`.
     pub async fn rate_song(&self, id: &str, rating: LikeStatus) -> Result<Change> {
+        check_id(id, "videoId")?;
         self.change(rating.endpoint(), &json!({"target":{"videoId":id}}))
             .await
             .map(Change::from)

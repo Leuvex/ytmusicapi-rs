@@ -691,9 +691,7 @@ impl PlaylistEntry {
             ("videoId", &self.video_id),
             ("setVideoId", &self.set_video_id),
         ] {
-            if id.is_empty() || id.contains(char::is_whitespace) {
-                return Err(Error::Invalid(name));
-            }
+            crate::content::check_id(id, name)?;
         }
         Ok(())
     }
