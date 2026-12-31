@@ -9,7 +9,7 @@
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/changelog"><img src=".github/readme/version.svg" alt="Library version"></a>
   <a href="Cargo.toml"><img src=".github/readme/rust.svg" alt="Rust edition 2024"></a>
   <a href="LICENSE"><img src=".github/readme/mit.svg" alt="MIT license"></a>
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/52959428444"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/52998690489"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
 </p>
 
 <p align="center">
