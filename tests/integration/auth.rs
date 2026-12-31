@@ -121,6 +121,11 @@ async fn oauth_refresh_is_shared_and_save_is_explicit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("token");
     yt.session().unwrap().save(&path).await.unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
     let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(data["refresh_token"], "refresh");
     assert_eq!(data["access_token"], "new");

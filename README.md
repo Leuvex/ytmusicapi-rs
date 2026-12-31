@@ -9,14 +9,14 @@
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/changelog"><img src=".github/readme/version.svg" alt="Library version"></a>
   <a href="Cargo.toml"><img src=".github/readme/rust.svg" alt="Rust edition 2024"></a>
   <a href="LICENSE"><img src=".github/readme/mit.svg" alt="MIT license"></a>
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/52998690489"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53003452989"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
 </p>
 
 <p align="center">
   Tested on&nbsp;
   <img src=".github/readme/linux.svg" width="20" height="20" alt="">&nbsp;Linux &nbsp;·&nbsp;
   <img src=".github/readme/windows.svg" width="18" height="18" alt="">&nbsp;Windows &nbsp;·&nbsp;
-  <img src=".github/readme/macos.svg" width="19" height="19" alt="">&nbsp;macOS &nbsp;|&nbsp;
+  <img src=".github/readme/macos.svg" width="19" height="19" alt="" title="macOS Intel and Apple silicon">&nbsp;macOS &nbsp;|&nbsp;
   <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml">View checks ↗</a>
 </p>
 
