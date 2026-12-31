@@ -31,6 +31,7 @@ static TLS: LazyLock<(TlsAcceptor, rustls::pki_types::CertificateDer<'static>)> 
             "s.youtube.com",
             "upload.youtube.com",
             "oauth2.googleapis.com",
+            "www.googleapis.com",
         ];
         let key = rcgen::generate_simple_self_signed(names.map(String::from)).unwrap();
         let cert = key.cert.der().clone();
@@ -174,6 +175,8 @@ pub async fn serve(
             socket.read_line(&mut line).await.unwrap();
             let path = line.split_whitespace().nth(1).unwrap().to_owned();
             let mut content_length = None;
+            let mut data_api = false;
+            let mut cookie = false;
             let mut visitor = false;
             let mut web_host = false;
             let mut web_origin = false;
@@ -189,6 +192,7 @@ pub async fn serve(
                 }
                 let (key, val) = line.split_once(':').unwrap();
                 if key.eq_ignore_ascii_case("host") {
+                    data_api = val.trim() == "www.googleapis.com";
                     web_host = val.trim() == "www.youtube.com";
                 }
                 if key.eq_ignore_ascii_case("origin") {
@@ -201,6 +205,7 @@ pub async fn serve(
                     scheme = Some(name.to_owned());
                 }
                 if key.eq_ignore_ascii_case("cookie") {
+                    cookie = true;
                     guest_cookie = val.trim() == "SOCS=CAI";
                 }
                 if key.eq_ignore_ascii_case("x-goog-upload-command") {
@@ -230,6 +235,9 @@ pub async fn serve(
                 let len = content_length.unwrap_or(0);
                 let mut buf = vec![0; len];
                 socket.read_exact(&mut buf).await.unwrap();
+                if path.starts_with("/youtube/v3/") {
+                    assert!(data_api && !cookie && !visitor && !web_origin);
+                }
                 let body = if path.starts_with("/youtubei/") {
                     assert!(visitor);
                     let data: Value = serde_json::from_slice(&buf).unwrap();
@@ -241,13 +249,14 @@ pub async fn serve(
                     assert_eq!(context["clientName"] == "WEB", web);
                     assert!(matches!(
                         context["clientName"].as_str(),
-                        Some("WEB_REMIX" | "ANDROID_MUSIC" | "WEB")
+                        Some("WEB_REMIX" | "ANDROID_MUSIC" | "WEB" | "TVHTML5")
                     ));
                     let date = time::OffsetDateTime::now_utc()
                         .date()
                         .to_string()
                         .replace('-', "");
                     match context["clientName"].as_str() {
+                        Some("TVHTML5") => assert_eq!(context["clientVersion"], "7.20250923.13.00"),
                         Some("WEB") => {
                             assert_eq!(context["clientVersion"], format!("2.{date}.00.00"))
                         }
@@ -294,7 +303,7 @@ pub async fn serve(
                 continue;
             }
             let status = match response {
-                "429" => "429 Too Many Requests",
+                "429" | "429-date" | "429-long" | "429-bad" => "429 Too Many Requests",
                 "400" => "400 Bad Request",
                 "401" => "401 Unauthorized",
                 "403" => "403 Forbidden",
@@ -304,6 +313,9 @@ pub async fn serve(
                 _ => "200 OK",
             };
             let extra = match response {
+                "429-date" => "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+                "429-long" => "Retry-After: 3600\r\n",
+                "429-bad" => "Retry-After: invalid\r\n",
                 "image-slot" => "X-Goog-Upload-Id: a+/=\r\n",
                 "image-alt" => "X-Guploader-Uploadid: alt\r\n",
                 "image-url" => {
@@ -486,4 +498,64 @@ async fn oversized_chunked_api_response_stops_without_retrying_the_write() {
         Err(ytmusicapi::Error::UnknownOutcome)
     ));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_all_album_readers_releases_the_only_permit() {
+    use std::sync::Arc;
+    use ytmusicapi::ReadPolicy;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let yt = Arc::new(
+        client(listener.local_addr().unwrap(), "ru", None, None)
+            .with_read_policy(ReadPolicy {
+                parallelism: 1,
+                ..Default::default()
+            })
+            .unwrap(),
+    );
+    let check = async {
+        let clone = yt.clone();
+        let task = tokio::spawn(async move {
+            tokio::join!(
+                clone.get_album("MPRE1"),
+                clone.get_album("MPRE1"),
+                clone.get_album("MPRE2")
+            )
+        });
+        let mut site = accept(&listener).await;
+        let mut buf = [0; 4096];
+        assert!(site.read(&mut buf).await.unwrap() > 0);
+        site.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{SITE}",
+                SITE.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut active = accept(&listener).await;
+        assert!(active.read(&mut buf).await.unwrap() > 0);
+        assert_eq!(yt.read_stats().requests, 1);
+        assert_eq!(yt.read_stats().shared, 1);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        drop(active);
+        let clone = yt.clone();
+        let task = tokio::spawn(async move { clone.get_album("MPRE1").await });
+        let mut next = accept(&listener).await;
+        assert!(next.read(&mut buf).await.unwrap() > 0);
+        next.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(ytmusicapi::Error::Http(400))
+        ));
+        assert_eq!(yt.read_stats().requests, 2);
+        assert_eq!(yt.read_stats().shared, 1);
+    };
+    timeout(Duration::from_secs(5), check).await.unwrap();
 }

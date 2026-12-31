@@ -10,7 +10,7 @@ use crate::{
     content::*,
     page::{Page, contents},
 };
-use crate::{Queue, Track};
+use crate::{Pager, Queue, Track};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -180,12 +180,34 @@ impl YTMusic {
         })
     }
 
+    /// Opens the first queue page. The pager controls later reads; `options.limit` is ignored.
+    /// Only overlapping rows with identical playlist, index and video ID are collapsed.
+    pub async fn get_watch_playlist_page(
+        &self,
+        options: WatchOptions<'_>,
+    ) -> Result<Pager<'_, Track>> {
+        Ok(self.watch_page(options, None, false).await?.2)
+    }
+
     async fn watch(
         &self,
         options: WatchOptions<'_>,
         filter: Option<&RadioFilter>,
         with_filters: bool,
     ) -> Result<(Queue, Vec<RadioFilter>)> {
+        let (mut queue, filters, mut pager) =
+            self.watch_page(options, filter, with_filters).await?;
+        pager.fill(options.limit).await?;
+        queue.tracks = pager.items;
+        Ok((queue, filters))
+    }
+
+    async fn watch_page(
+        &self,
+        options: WatchOptions<'_>,
+        filter: Option<&RadioFilter>,
+        with_filters: bool,
+    ) -> Result<(Queue, Vec<RadioFilter>, Pager<'_, Track>)> {
         let video = options.video_id.filter(|v| !v.is_empty());
         if let Some(id) = video {
             check_id(id, "videoId")?;
@@ -256,7 +278,7 @@ impl YTMusic {
                 _ => {}
             }
         }
-        let mut tracks = queue(rows)?;
+        let tracks = queue(rows)?;
         let radio = !playlist.starts_with("PL") && !playlist.starts_with("OLA");
         let kind = if with_filters && (radio || options.radio || filter.is_some()) {
             Page::Radio
@@ -264,12 +286,45 @@ impl YTMusic {
             Page::Queue { radio }
         };
         let token = kind.token(panel);
-        drop(response);
-        self.extend(kind, &body, token, &mut tracks, options.limit, queue)
-            .await?;
-        out.tracks = tracks;
-        Ok((out, filters))
+        let previous = std::sync::Mutex::new(positions(rows));
+        let mut pager = Pager::new(self, body, tracks);
+        pager.follow(kind, token, move |rows| {
+            let mut items = queue(rows)?;
+            let mut next = positions(rows);
+            let mut tail = previous.lock().unwrap();
+            let max = tail.len().min(next.len()).min(24);
+            let overlap = (1..=max)
+                .rev()
+                .find(|&n| {
+                    next[..n].iter().all(Option::is_some) && tail[tail.len() - n..] == next[..n]
+                })
+                .unwrap_or(0);
+            items.drain(..overlap);
+            tail.extend(next.drain(overlap..));
+            let discard = tail.len().saturating_sub(24);
+            tail.drain(..discard);
+            Ok(items)
+        });
+        Ok((out, filters, pager))
     }
+}
+
+// Positions are meaningful only inside the same playlist. A repeated video ID alone is ambiguous.
+fn positions(rows: &[Value]) -> Vec<Option<(String, u64, String)>> {
+    rows.iter()
+        .filter_map(queue_video)
+        .map(|v| {
+            let endpoint = &v["navigationEndpoint"]["watchEndpoint"];
+            Some((
+                endpoint["playlistId"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())?
+                    .to_owned(),
+                endpoint["index"].as_u64()?,
+                v["videoId"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 fn queue_video(row: &Value) -> Option<&Value> {
@@ -293,8 +348,15 @@ fn queue(rows: &[Value]) -> Result<Vec<Track>> {
         };
         let wrapper = &row["playlistPanelVideoWrapperRenderer"];
         let mut track = queue_track(data)?;
-        if let Some(pair) =
-            wrapper["counterpart"][0]["counterpartRenderer"].get("playlistPanelVideoRenderer")
+        let counterpart = &wrapper["counterpart"];
+        if let Some(pair) = list(counterpart)
+            .iter()
+            .chain(std::iter::once(counterpart))
+            .find_map(|p| {
+                p["counterpartRenderer"]
+                    .get("playlistPanelVideoRenderer")
+                    .or_else(|| p.get("playlistPanelVideoRenderer"))
+            })
         {
             track.counterpart = Some(Box::new(queue_track(pair)?));
         }

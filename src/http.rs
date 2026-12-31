@@ -173,6 +173,18 @@ impl YTMusic {
         context: &Value,
         mode: Read,
     ) -> Result<Value> {
+        let request = self.api_request(endpoint, body, token, context).await?;
+        let signed = context["client"]["clientName"] != "ANDROID_MUSIC" && self.session.is_some();
+        self.read_json(request, signed, mode).await
+    }
+
+    async fn api_request(
+        &self,
+        endpoint: &str,
+        body: &Value,
+        token: Option<&str>,
+        context: &Value,
+    ) -> Result<reqwest::RequestBuilder> {
         // The mobile lyrics endpoint rejects browser credentials with HTTP 400.
         let guest = context["client"]["clientName"] == "ANDROID_MUSIC";
         let headers = if guest {
@@ -194,7 +206,7 @@ impl YTMusic {
         if let Some(t) = token {
             request = request.query(&[("ctoken", t), ("continuation", t)]);
         }
-        Self::api_response(request, !guest && self.session.is_some(), mode).await
+        Ok(request)
     }
 
     // Recap and the channel switcher need the main YouTube WEB client.
@@ -231,20 +243,22 @@ impl YTMusic {
                 context: &context,
                 body,
             });
-        Self::api_response(request, true, Read::Full).await
+        self.read_json(request, true, Read::Full).await
     }
 
-    async fn api_response(
-        request: reqwest::RequestBuilder,
+    pub(crate) async fn decode_api(
+        response: reqwest::Response,
         authenticated: bool,
         mode: Read,
     ) -> Result<Value> {
-        let response = match send(request).await {
-            Err(Error::Http(401)) if authenticated => {
-                return Err(Error::SessionExpired);
-            }
-            result => result?,
-        };
+        let status = response.status();
+        if !status.is_success() {
+            return Err(if status.as_u16() == 401 && authenticated {
+                Error::SessionExpired
+            } else {
+                Error::Http(status.as_u16())
+            });
+        }
         let bytes = read_body(
             response,
             RESPONSE_LIMIT,
@@ -266,10 +280,16 @@ impl YTMusic {
 
     pub(crate) async fn change(&self, endpoint: &str, body: &Value) -> Result<Value> {
         self.require_auth()?;
-        let result = self
-            .post(endpoint, body, None)
-            .await
-            .map_err(Error::after_write)?;
+        let request = self
+            .api_request(endpoint, body, None, &self.remix_context())
+            .await?;
+        let _guard = self.mutating();
+        let result = async {
+            let response = request.send().await?;
+            Self::decode_api(response, true, Read::Full).await
+        }
+        .await
+        .map_err(Error::after_write)?;
         if crate::content::list(&result["actions"])
             .iter()
             .any(|action| action.get("showEngagementPanelEndpoint").is_some())
@@ -303,6 +323,7 @@ impl YTMusic {
 
     pub(crate) async fn send_playback(&self, raw: &str) -> Result<reqwest::Response> {
         let mut url = Self::playback_url(raw)?;
+        let _guard = self.mutating();
         // Playback tracking v2 uses a 16-character cpn. Each character uses six random bits.
         const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
         let cpn: String = rand::random::<[u8; 16]>()
@@ -386,6 +407,7 @@ impl YTMusic {
             .and_then(|s| s.to_str().ok())
             .ok_or(Error::Invalid("authuser"))?;
         let origin = "https://upload.youtube.com";
+        let _guard = self.mutating();
         let first = self
             .http
             .post(format!("{origin}/upload/usermusic/http"))

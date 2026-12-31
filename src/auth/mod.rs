@@ -169,6 +169,25 @@ impl YTMusic {
         self.session().ok_or(Error::AuthenticationRequired)
     }
 
+    pub(crate) fn access_kind(&self) -> crate::AccessKind {
+        use crate::AccessKind::*;
+        match self.session() {
+            None => Guest,
+            Some(s) if s.browser => Browser,
+            Some(s) if s.oauth.is_some() => OAuth,
+            Some(_) => ExternalBearer,
+        }
+    }
+    pub(crate) async fn device_header(&self) -> Result<HeaderValue> {
+        let (credentials, token) = self
+            .require_auth()?
+            .oauth
+            .as_ref()
+            .ok_or(Error::AuthenticationRequired)?;
+        let mut guard = token.lock().await;
+        credentials.access(&mut guard).await
+    }
+
     pub(crate) fn browser_session(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.browser)
     }
@@ -207,9 +226,8 @@ impl YTMusic {
         if let Some(session) = &self.session {
             if session.browser {
                 headers.insert(AUTHORIZATION, browser::authorization(&headers, origin)?);
-            } else if let Some((credentials, token)) = &session.oauth {
-                let mut token = token.lock().await;
-                headers.insert(AUTHORIZATION, credentials.access(&mut token).await?);
+            } else if session.oauth.is_some() {
+                headers.insert(AUTHORIZATION, self.device_header().await?);
                 headers.insert(
                     "x-goog-request-time",
                     time::OffsetDateTime::now_utc().unix_timestamp().into(),

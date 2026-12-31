@@ -455,7 +455,7 @@ pub(crate) fn playlist(v: &Value, chart: bool) -> Result<Value> {
     Ok(item)
 }
 
-fn tile(v: &Value) -> Result<Card> {
+pub(crate) fn tile(v: &Value) -> Result<Card> {
     let run = title(v);
     let endpoint = &v["navigationEndpoint"];
     let watch = &endpoint["watchEndpoint"];

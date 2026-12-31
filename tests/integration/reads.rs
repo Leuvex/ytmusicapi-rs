@@ -1,0 +1,155 @@
+use super::*;
+use std::time::Duration;
+
+fn policy() -> ReadPolicy {
+    ReadPolicy {
+        max_attempts: 2,
+        parallelism: 2,
+        album_ttl: Duration::from_secs(30),
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_album_reads_share_one_request_and_drop_errors() {
+    let page = albums::album_page(track("A"));
+    let (yt, server) = mock(&[&page, "{}", &page]).await;
+    let read = || yt.get_album("MPRE1");
+    let (a, b, c, d, e) = tokio::join!(read(), read(), read(), read(), read());
+    for album in [a, b, c, d, e] {
+        assert_eq!(album.unwrap().title.as_deref(), Some("Album"));
+    }
+    assert_eq!(yt.read_stats().shared, 4);
+    assert!(read().await.is_err());
+    read().await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+#[tokio::test]
+async fn cache_keys_expiry_and_manual_clear() {
+    let page = albums::album_page(track("A"));
+    let (yt, server) = mock(&[&page, &page, &page, &page]).await;
+    let yt = yt
+        .with_read_policy(ReadPolicy {
+            album_ttl: Duration::from_millis(100),
+            ..policy()
+        })
+        .unwrap();
+    yt.get_album("MPRE1").await.unwrap();
+    yt.get_album("MPRE1").await.unwrap();
+    yt.get_album("MPRE2").await.unwrap();
+    yt.clear_cache();
+    yt.get_album("MPRE2").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(105)).await;
+    yt.get_album("MPRE2").await.unwrap();
+    assert_eq!(yt.read_stats().cache_hits, 1);
+    assert_eq!(server.await.unwrap().len(), 4);
+}
+#[tokio::test]
+async fn writes_are_never_replayed_and_invalidate_even_on_ambiguity() {
+    let page = albums::album_page(track("A"));
+    let (yt, server) = signed(&[&page, "500", &page, "429", "{}"]).await;
+    let yt = yt.with_read_policy(policy()).unwrap();
+    yt.get_album("MPRE1").await.unwrap();
+    assert!(matches!(
+        yt.delete_playlist("PLtest").await,
+        Err(Error::UnknownOutcome)
+    ));
+    yt.get_album("MPRE1").await.unwrap();
+    assert!(matches!(
+        yt.delete_playlist("PLtest").await,
+        Err(Error::Http(429))
+    ));
+    assert_eq!(yt.read_stats().requests, 2);
+    yt.get_search_suggestions("q").await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 5);
+}
+#[tokio::test]
+async fn retry_budget_handles_dates_seconds_and_permanent_errors() {
+    let (yt, server) = mock(&["429-date", "{}", "429-long", "400", "500", "500", "429-bad"]).await;
+    let yt = yt.with_read_policy(policy()).unwrap();
+    let read = || yt.get_search_suggestions("q");
+    read().await.unwrap();
+    assert_eq!(yt.read_stats().retry_after_seconds, Some(0));
+    assert!(matches!(read().await, Err(Error::Http(429))));
+    assert_eq!(yt.read_stats().retry_after_seconds, Some(3600));
+    assert!(matches!(read().await, Err(Error::Http(400))));
+    assert!(matches!(read().await, Err(Error::Http(500))));
+    assert!(matches!(read().await, Err(Error::Http(429))));
+    let stats = yt.read_stats();
+    assert_eq!(
+        (stats.requests, stats.retries, stats.rate_limits),
+        (7, 2, 3)
+    );
+    assert_eq!(server.await.unwrap().len(), 7);
+}
+#[tokio::test]
+async fn each_client_owns_its_cache() {
+    let page = albums::album_page(track("A"));
+    let (addr, server) = serve(&[&page, &page], "ru", Some("SAPISIDHASH")).await;
+    for user in ["a", "b"] {
+        let yt = client(addr, "ru", Some(browser()), Some(user))
+            .with_read_policy(policy())
+            .unwrap();
+        yt.get_album("MPRE1").await.unwrap();
+    }
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+#[test]
+fn invalid_read_limits_are_rejected() {
+    for max_attempts in [0, 6] {
+        assert!(
+            YTMusic::new()
+                .unwrap()
+                .with_read_policy(ReadPolicy {
+                    max_attempts,
+                    ..policy()
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        YTMusic::new()
+            .unwrap()
+            .with_read_policy(ReadPolicy {
+                parallelism: usize::MAX,
+                ..policy()
+            })
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn cancelled_waiter_leaves_the_album_request_running() {
+    use std::{future::poll_fn, task::Poll};
+    let page = albums::album_page(track("A"));
+    let (yt, server) = mock(&[&page]).await;
+    let mut leader = std::pin::pin!(yt.get_album("MPRE1"));
+    assert!(matches!(
+        poll_fn(|cx| Poll::Ready(std::future::Future::poll(leader.as_mut(), cx))).await,
+        Poll::Pending
+    ));
+    {
+        let mut waiter = std::pin::pin!(yt.get_album("MPRE1"));
+        assert!(matches!(
+            poll_fn(|cx| Poll::Ready(std::future::Future::poll(waiter.as_mut(), cx))).await,
+            Poll::Pending
+        ));
+    }
+    leader.await.unwrap();
+    assert_eq!(yt.read_stats().shared, 1);
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_rate_limits_do_not_multiply_attempts_or_poison_cache() {
+    let page = albums::album_page(track("A"));
+    let (yt, server) = mock(&["429-long", &page]).await;
+    let yt = yt.with_read_policy(policy()).unwrap();
+    let read = || yt.get_album("MPRE1");
+    let (a, b, c) = tokio::join!(read(), read(), read());
+    for r in [a, b, c] {
+        assert!(matches!(r, Err(Error::Http(429))))
+    }
+    assert_eq!(yt.read_stats().requests, 1);
+    read().await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 2);
+}

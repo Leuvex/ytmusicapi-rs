@@ -77,7 +77,9 @@ mod error;
 mod http;
 mod locale;
 mod page;
+mod reads;
 mod status;
+pub use reads::{ReadPolicy, ReadStats};
 
 pub use api::*;
 pub use auth::{DeviceCode, OAuthCredentials, Session, setup};

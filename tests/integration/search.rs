@@ -1128,3 +1128,17 @@ async fn localized_top_cards_and_short_category_names() {
     assert!(client.search("x", opts).await.unwrap().is_empty());
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn suggestions_keep_order_across_sections_and_shelves() {
+    let entry = |s: &str| json!({"searchSuggestionRenderer":{"navigationEndpoint":{"searchEndpoint":{"query":s}}}});
+    let shelf = |s: &str| json!({"musicShelfRenderer":{"contents":[entry(s)]}});
+    let value = json!({"contents":[{"searchSuggestionsSectionRenderer":{"contents":[entry("first")]}},{"unknown":{}},{"sectionListRenderer":{"contents":[shelf("second"),shelf("third")]}}]});
+    let (yt, server) = mock(&[&value.to_string()]).await;
+    let items = yt.get_search_suggestions("query").await.unwrap();
+    assert_eq!(
+        items.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    server.await.unwrap();
+}

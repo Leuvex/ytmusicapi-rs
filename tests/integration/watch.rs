@@ -395,3 +395,69 @@ async fn reliability_radio_rejects_malformed_items_before_replacing_the_queue() 
     assert!(queue.filters().is_empty());
     assert_eq!(server.await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn paired_tracks_support_single_and_list_counterparts() {
+    let wrapper = |pair: Value| json!({"playlistPanelVideoWrapperRenderer":{"primaryRenderer":radio_track("same"),"counterpart":pair}});
+    let page = radio_page(
+        json!([]),
+        json!([
+            wrapper(radio_track("one")),
+            wrapper(json!([{},{"counterpartRenderer":radio_track("two")}]))
+        ]),
+        json!([]),
+    );
+    let (yt, server) = mock(&[&page]).await;
+    let q = yt
+        .get_watch_playlist(WatchOptions {
+            video_id: Some("same"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ids = q
+        .tracks
+        .iter()
+        .map(|t| t.counterpart.as_ref().unwrap().video_id.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [Some("one"), Some("two")]);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn only_exact_position_overlaps_are_collapsed() {
+    let item = |id: &str, index: u64, list: &str| json!({"playlistPanelVideoRenderer":{"videoId":id,"navigationEndpoint":{"watchEndpoint":{"playlistId":list,"index":index}}}});
+    let token = |s: &str| json!([{"nextRadioContinuationData":{"continuation":s}}]);
+    let first = radio_page(
+        json!([]),
+        json!([item("a", 0, "RD"), item("b", 1, "RD")]),
+        token("next"),
+    );
+    let other = |rows: Value, t: Value| {
+        json!({"continuationContents":{"playlistPanelContinuation":{"contents":rows,"continuations":t}}}).to_string()
+    };
+    let second = other(
+        json!([item("b", 1, "RD"), item("b", 2, "RD"), item("a", 3, "RD")]),
+        token("last"),
+    );
+    let last = other(json!([item("a", 3, "OTHER"), radio_track("a")]), json!([]));
+    let (yt, server) = mock(&[&first, &second, &last]).await;
+    let mut p = yt
+        .get_watch_playlist_page(WatchOptions {
+            video_id: Some("a"),
+            radio: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(p.items.len(), 2);
+    p.load_all().await.unwrap();
+    assert_eq!(
+        p.items
+            .iter()
+            .filter_map(|t| t.video_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["a", "b", "b", "a", "a", "a"]
+    );
+    assert_eq!(server.await.unwrap().len(), 3);
+}

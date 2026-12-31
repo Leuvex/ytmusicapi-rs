@@ -1,0 +1,117 @@
+use super::*;
+
+fn grid(token: bool) -> String {
+    let mut data = sections(json!([{"gridRenderer":{"items":[
+        {"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"P"}]},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLtest"}}}},
+        {"futureCard":{}}
+    ]}}]));
+    let s = &mut data["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]
+        ["sectionListRenderer"];
+    if token {
+        s["contents"][0]["gridRenderer"]["continuations"] =
+            json!([{"nextContinuationData":{"continuation":"next"}}]);
+    }
+    let chip = json!({"chipCloudChipRenderer":{"text":{"runs":[{"text":"Tracks"}]},"navigationEndpoint":{"commandExecutorCommand":{"commands":[{"browseEndpoint":{"browseId":"FEmusic_liked_videos","params":"opaque"}}]}}}});
+    s["header"] = json!({"musicSideAlignedItemRenderer":{"startItems":[{"chipCloudRenderer":{"chips":[chip]}}]}});
+    data.to_string()
+}
+#[tokio::test]
+async fn library_filters_are_local_and_switch_only_after_parsing() {
+    let songs = sections(json!([{"musicShelfRenderer":{"contents":[track("Title")]}}])).to_string();
+    let first = grid(true);
+    let (yt, server) = signed(&[&first, "{}", &songs, &first]).await;
+    let mut page = yt.get_library_page().await.unwrap();
+    assert_eq!(page.library_filters()[0].title, "Tracks");
+    assert!(
+        !serde_json::to_string(page.library_filters())
+            .unwrap()
+            .contains("opaque")
+    );
+    assert!(page.apply_library_filter(Some(9)).await.is_err());
+    assert!(page.apply_library_filter(Some(0)).await.is_err());
+    assert!(page.has_next());
+    let stats = YTMusic::get_library_stats(&page.items);
+    assert_eq!((stats.playlists, stats.unknown), (1, 1));
+    page.apply_library_filter(Some(0)).await.unwrap();
+    assert_eq!(
+        page.items[0].track().unwrap().title.as_deref(),
+        Some("Title")
+    );
+    assert!(!page.has_next());
+    page.apply_library_filter(None).await.unwrap();
+    assert_eq!(page.items.len(), 2);
+    let req = server.await.unwrap();
+    assert_eq!(req[1].1["params"], "opaque");
+    assert_eq!(req[3].1["browseId"], "FEmusic_library_landing");
+}
+
+#[tokio::test]
+async fn page_limits_are_lazy_and_keep_progress() {
+    let first = grid(true);
+    let more =
+        json!({"continuationContents":{"gridContinuation":{"items":[{"unknown":{}}]}}}).to_string();
+    let (yt, server) = signed(&[&first, "{}", &more, &first, &more]).await;
+    let mut page = yt.get_library_page().await.unwrap();
+    page.load_pages(0).await.unwrap();
+    page.load_until(2).await.unwrap();
+    assert!(page.load_all().await.is_err());
+    assert_eq!(page.items.len(), 2);
+    page.load_pages(1).await.unwrap();
+    page.load_all().await.unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert_eq!(yt.get_library(None).await.unwrap().len(), 3);
+    assert_eq!(server.await.unwrap().len(), 5);
+}
+#[tokio::test]
+async fn streaming_does_not_prefetch() {
+    use futures_util::StreamExt;
+    let first = grid(true);
+    let (yt, server) = signed(&[&first]).await;
+    let mut stream = std::pin::pin!(yt.get_library_page().await.unwrap().into_stream());
+    assert_eq!(stream.next().await.unwrap().unwrap().len(), 2);
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn empty_library_is_distinct_from_unknown_content() {
+    let empty = sections(json!([{"messageRenderer":{}}])).to_string();
+    let other = sections(json!([{"unknown":{}}])).to_string();
+    let (yt, server) = signed(&[&empty, &other]).await;
+    assert!(yt.get_library(Some(0)).await.unwrap().is_empty());
+    assert!(matches!(yt.get_library_page().await, Err(Error::Format(_))));
+    server.await.unwrap();
+    assert!(YTMusic::new().unwrap().get_library_page().await.is_err());
+}
+
+#[tokio::test]
+async fn library_sort_uses_only_reload_tokens_and_preserves_state() {
+    let mut first: Value = serde_json::from_str(&grid(false)).unwrap();
+    let menu=first.pointer_mut("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/header/musicSideAlignedItemRenderer").unwrap();
+    let commands = json!([{"musicCheckboxFormItemMutatedCommand":{}},{"browseSectionListReloadEndpoint":{"continuation":{"reloadContinuationData":{"continuation":"opaque"}}}}]);
+    let option = json!({"musicMultiSelectMenuItemRenderer":{"title":{"simpleText":"Recent"},"selectedCommand":{"commandExecutorCommand":{"commands":commands}}}});
+    menu["endItems"] = json!([{"musicSortFilterButtonRenderer":{"menu":{"musicMultiSelectMenuRenderer":{"options":[option]}}}}]);
+    let next = json!({"continuationContents":{"sectionListContinuation":{"contents":[{"gridRenderer":{"items":[{"new":{}}]}}]}}});
+    let (yt, server) = signed(&[&first.to_string(), "{}", &next.to_string()]).await;
+    let mut p = yt.get_library_page().await.unwrap();
+    assert_eq!(p.library_sorts()[0].title, "Recent");
+    assert!(
+        !serde_json::to_string(p.library_sorts())
+            .unwrap()
+            .contains("opaque")
+    );
+    assert!(p.apply_library_sort(3).await.is_err());
+    assert!(p.apply_library_sort(0).await.is_err());
+    assert_eq!(p.items.len(), 2);
+    p.apply_library_sort(0).await.unwrap();
+    assert_eq!(
+        (
+            p.items.len(),
+            p.library_sorts().len(),
+            p.library_filters().len()
+        ),
+        (1, 1, 1)
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests[2].1["continuation"], "opaque");
+    assert!(requests[2].1.get("commands").is_none());
+}

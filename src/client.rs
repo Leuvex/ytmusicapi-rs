@@ -107,6 +107,8 @@ impl<'a> ClientOptions<'a> {
 /// A reusable YouTube Music client. Use a separate client for each account.
 pub struct YTMusic {
     pub(crate) session: Option<crate::Session>,
+    pub(crate) reads: crate::reads::Reads,
+    pub(crate) request_timeout: Duration,
     pub(crate) http: reqwest::Client,
     pub(crate) context: Value,
     pub(crate) labels: &'static locale::Labels,
@@ -159,6 +161,8 @@ impl YTMusic {
         }
         Ok(Self {
             http,
+            request_timeout: options.timeout,
+            reads: Default::default(),
             session: options.session,
             labels,
             site: OnceCell::new(),

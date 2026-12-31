@@ -389,17 +389,18 @@ impl YTMusic {
         let sections = data
             .as_array()
             .ok_or(Error::Format("suggestions.contents"))?;
-        let Some(section) = sections.first() else {
-            return Ok(Vec::new());
-        };
-        let group = section.get("searchSuggestionsSectionRenderer");
-        let mut rows = group.map(contents).transpose()?.unwrap_or_default();
-        if rows.is_empty() && (group.is_none() || section.get("sectionListRenderer").is_some()) {
-            let groups = contents(&section["sectionListRenderer"])?;
-            let Some(group) = groups.first() else {
-                return Ok(Vec::new());
-            };
-            rows = contents(&group["musicShelfRenderer"])?;
+        let mut rows = Vec::new();
+        for section in sections {
+            if let Some(group) = section.get("searchSuggestionsSectionRenderer") {
+                rows.extend(contents(group)?);
+            }
+            if let Some(group) = section.get("sectionListRenderer") {
+                for shelf in contents(group)? {
+                    if let Some(shelf) = shelf.get("musicShelfRenderer") {
+                        rows.extend(contents(shelf)?);
+                    }
+                }
+            }
         }
         let mut suggestions = Vec::new();
         for row in rows {

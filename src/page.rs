@@ -103,7 +103,7 @@ impl Page {
     }
 }
 
-fn playlist_token(rows: &[Value]) -> Option<&str> {
+pub(crate) fn playlist_token(rows: &[Value]) -> Option<&str> {
     let endpoint = &rows.last()?["continuationItemRenderer"]["continuationEndpoint"];
     endpoint["continuationCommand"]["token"]
         .as_str()
@@ -221,6 +221,8 @@ pub struct Pager<'a, T> {
     pub items: Vec<T>,
     pub(crate) client: &'a YTMusic,
     pub(crate) home_filters: Box<[HomeFilter]>,
+    pub(crate) library_sorts: Box<[crate::LibrarySort]>,
+    pub(crate) library_filters: Option<Vec<crate::LibraryFilter>>,
     body: Value,
     // A filtered search can have several shelves, each with its own continuation.
     pending: VecDeque<(Cursor, Parser<T>)>,
@@ -234,6 +236,8 @@ impl<'a, T> Pager<'a, T> {
             body,
             items,
             home_filters: Box::default(),
+            library_filters: None,
+            library_sorts: Box::default(),
             pending: VecDeque::new(),
             loaded: 0,
         }
@@ -266,6 +270,41 @@ impl<'a, T> Pager<'a, T> {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Appends up to `count` additional nonempty pages. A failed read preserves progress.
+    pub async fn load_pages(&mut self, count: usize) -> Result<()> {
+        for _ in 0..count {
+            let Some(items) = self.more().await? else {
+                break;
+            };
+            self.items.extend(items);
+        }
+        Ok(())
+    }
+
+    /// Appends whole pages until there are at least `limit` items or no pages remain.
+    pub async fn load_until(&mut self, limit: usize) -> Result<()> {
+        self.fill(limit).await
+    }
+
+    /// Appends all remaining pages, subject to the usual loop and continuation limits.
+    pub async fn load_all(&mut self) -> Result<()> {
+        self.fill(usize::MAX).await
+    }
+
+    /// Yields the current items first, then one nonempty page per poll for the next item.
+    /// The stream ends after an error. Dropping it cancels any pending read.
+    pub fn into_stream(self) -> impl futures_util::Stream<Item = Result<Vec<T>>> + 'a
+    where
+        T: 'a,
+    {
+        futures_util::stream::try_unfold((self, true), |(mut pager, first)| async move {
+            if !first && !pager.next_page().await? {
+                return Ok(None);
+            }
+            Ok(Some((std::mem::take(&mut pager.items), (pager, false))))
+        })
     }
 
     async fn more(&mut self) -> Result<Option<Vec<T>>> {

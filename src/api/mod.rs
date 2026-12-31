@@ -5,14 +5,20 @@
 // Each module implements a group of YTMusic methods. Re-exporting their options
 // and result types here keeps the module layout private to the crate.
 
+mod access;
+pub use access::{AccessKind, Capabilities};
 mod account;
 mod albums;
 mod artists;
 mod explore;
 mod history;
 mod home;
+mod landing;
 mod library;
+pub use landing::{LibraryChanges, LibraryFilter, LibrarySort, LibraryStats};
 mod links;
+mod matching;
+pub use matching::TrackMatch;
 mod playlists;
 mod podcasts;
 mod profiles;
@@ -24,8 +30,8 @@ mod watch;
 pub use home::HomeFilter;
 pub use library::LibraryOrder;
 pub use playlists::{
-    CreatePlaylist, EditPlaylist, PlaylistMove, PlaylistOptions, PlaylistSortOrder,
-    PlaylistVoteEditOptions, PrivacyStatus,
+    CreatePlaylist, EditPlaylist, PlaylistDiff, PlaylistMove, PlaylistOptions, PlaylistSortOrder,
+    PlaylistStats, PlaylistSync, PlaylistVoteEditOptions, PrivacyStatus,
 };
 pub use search::{Filter, Scope, SearchOptions};
 pub use tracks::{LikeStatus, SongMetadata};

@@ -86,7 +86,7 @@ For [lyrics](https://leuvex.github.io/ytmusicapi-rs/en/examples/demo-lyrics), us
 
 ## Working with your account
 
-Use a [browser session](https://leuvex.github.io/ytmusicapi-rs/en/guide/login) or [OAuth device sign-in](https://leuvex.github.io/ytmusicapi-rs/en/examples/google) to access your library and edit playlists.
+Use a [browser session](https://leuvex.github.io/ytmusicapi-rs/en/guide/login) to access your Music library and edit playlists. [OAuth device sign-in](https://leuvex.github.io/ytmusicapi-rs/en/examples/google) grants access to specific clients. A successful Google login does not guarantee access to the Music account menu or playlist edits.
 
 Uploading audio and [setting a custom playlist cover](https://leuvex.github.io/ytmusicapi-rs/en/api/set-playlist-thumbnail) require a browser session. YouTube may ask you to [verify your phone number](https://www.youtube.com/verify) for the playlist owner's channel before you can upload a cover.
 

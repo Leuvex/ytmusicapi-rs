@@ -5,6 +5,7 @@
 // Create, edit, rate, join, and delete playlists. Moves and removals use
 // `setVideoId` to distinguish repeated occurrences of the same video.
 
+mod sync;
 use crate::{
     Change, ChangeStatus, Playlist, PlaylistChoice, PlaylistEdit, PlaylistEntry, Track,
     cards::parse,
@@ -16,6 +17,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
+pub use sync::{PlaylistDiff, PlaylistStats, PlaylistSync};
 use tokio::io::AsyncReadExt;
 
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +86,7 @@ impl YTMusic {
     /// Loads a playlist in order, including repeated tracks. The first page does not count against
     /// `limit`. Keep each occurrence's `set_video_id` to edit it later.
     pub async fn get_playlist(&self, id: &str, options: PlaylistOptions) -> Result<Playlist> {
-        let (mut header, tracks) = self.playlist_pages(id, options).await?;
+        let (mut header, tracks) = self.playlist_pages(id, options, false).await?;
         header.duration_seconds = Some(total_duration(&tracks.items));
         header.tracks = tracks.items;
         Ok(header)
@@ -97,7 +99,7 @@ impl YTMusic {
             limit: Some(0),
             ..Default::default()
         };
-        let (_, tracks) = self.playlist_pages(id, options).await?;
+        let (_, tracks) = self.playlist_pages(id, options, false).await?;
         Ok(tracks)
     }
 
@@ -105,6 +107,7 @@ impl YTMusic {
         &self,
         id: &str,
         options: PlaylistOptions,
+        strict: bool,
     ) -> Result<(Playlist, Pager<'_, Track>)> {
         let id = self.readable_playlist(id)?;
         let body = json!({"browseId":format!("VL{id}")});
@@ -142,9 +145,26 @@ impl YTMusic {
         } else {
             contents(shelf)?
         };
-        let mut tracks = Pager::new(self, body, track_list(rows, mode)?);
+        let parse = move |rows: &[Value]| {
+            let tracks = track_list(rows, mode)?;
+            if strict
+                && (rows
+                    .iter()
+                    .filter(|r| r.get("continuationItemRenderer").is_none())
+                    .count()
+                    != tracks.len()
+                    || (rows
+                        .iter()
+                        .any(|r| r.get("continuationItemRenderer").is_some())
+                        && crate::page::playlist_token(rows).is_none()))
+            {
+                return Err(Error::Format("playlist.incomplete"));
+            }
+            Ok(tracks)
+        };
+        let mut tracks = Pager::new(self, body, parse(rows)?);
         let (kind, token) = Page::PlaylistShelf.with_inline_token(shelf, rows);
-        tracks.follow(kind, token, move |rows| track_list(rows, mode));
+        tracks.follow(kind, token, parse);
         drop(response);
         // The first page does not count toward the track limit.
         let limit = tracks

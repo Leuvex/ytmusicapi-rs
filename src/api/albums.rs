@@ -29,12 +29,15 @@ impl YTMusic {
             return Err(Error::Invalid("album ID must start with MPRE"));
         }
         check_id(id, "album ID")?;
-        album_page(
-            id,
-            &self
-                .browse_page(&json!({"browseId":id}), crate::decode::Read::Tracks)
-                .await?,
-        )
+        self.shared_album(id, async {
+            album_page(
+                id,
+                &self
+                    .browse_page(&json!({"browseId":id}), crate::decode::Read::Tracks)
+                    .await?,
+            )
+        })
+        .await
     }
 }
 
