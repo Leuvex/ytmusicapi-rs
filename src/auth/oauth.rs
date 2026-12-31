@@ -71,8 +71,11 @@ impl OAuthCredentials {
         form.push(("client_id", &self.client_id));
         let response = self.http.post(url).form(&form).send().await?;
         let status = response.status();
-        let data: Value = serde_json::from_slice(&response.bytes().await?)
-            .map_err(|_| Error::OAuth("invalid response"))?;
+        let bytes =
+            crate::http::read_body(response, 1024 * 1024, Error::OAuth("response too large"))
+                .await?;
+        let data: Value =
+            serde_json::from_slice(&bytes).map_err(|_| Error::OAuth("invalid response"))?;
         if let Some(code) = data["error"].as_str() {
             return Err(Error::OAuth(match code {
                 "authorization_pending" => "authorization_pending",

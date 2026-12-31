@@ -96,7 +96,7 @@ async fn invalid_catalog_and_account_inputs_do_not_send_requests() {
 #[tokio::test]
 async fn signed_home_and_artist_preferences() {
     let header = json!({"accountName":{"runs":[{"text":"Account"}]},"accountPhoto":{"thumbnails":[{"url":"photo"}]}});
-    let info = json!({"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":{"activeAccountHeaderRenderer":header}}}}}]}).to_string();
+    let info = json!({"actions":[{"notice":{}},{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":{"activeAccountHeaderRenderer":header}}}}}]}).to_string();
     let taste = json!({"contents":{"tastebuilderRenderer":{"contents":[{"tastebuilderItemListRenderer":{"contents":[
         {"tastebuilderItemRenderer":{"title":{"runs":[{"text":"A"}]},"selectionFormValue":"a","impressionFormValue":"i"}}
     ]}}]}}}).to_string();
@@ -492,16 +492,16 @@ async fn personal_upload_details_and_deletion() {
         json!({"confirmDialogRenderer":{"confirmButton":{"buttonRenderer":{"command":command}}}});
     v["menu"] = json!({"menuRenderer":{"items":[
         {"menuServiceItemRenderer":{"serviceEndpoint":{"queueAddEndpoint":{"queueTarget":{"videoId":"video"}}}}},
-        {"menuNavigationItemRenderer":{"navigationEndpoint":{"confirmDialogEndpoint":{"content":confirm}}}}
-    ]}});
+        {"menuNavigationItemRenderer":{"navigationEndpoint":{"confirmDialogEndpoint":{"content":confirm}}}},{"otherMenuItem":{}}
+    ],"topLevelButtons":[{},{"likeButtonRenderer":{"likeStatus":"LIKE"}}]}});
     let mut data = sections(
         json!([{"musicShelfRenderer":{"contents":[song],"continuations":[{"nextContinuationData":{"continuation":"next"}}]}}]),
     );
     data["header"] = json!({"musicDetailHeaderRenderer":{"title":{"runs":[{"text":"Album"}]},
         "description":{"runs":[{"text":"My "},{"text":"record"}]},
-        "menu":{"menuRenderer":{"topLevelButtons":[{},{"buttonRenderer":{
+        "menu":{"menuRenderer":{"topLevelButtons":[{"buttonRenderer":{
             "defaultServiceEndpoint":{"likeEndpoint":{"status":"LIKE"}}
-        }}]}},
+        }},{}]}},
         "secondSubtitle":{"runs":[{"text":"1 song"},{},{"text":"2:13"}]}}});
     let first = data.to_string();
     let more =
@@ -521,6 +521,7 @@ async fn personal_upload_details_and_deletion() {
     let rows = yt.get_library_upload_songs(Some(1), None).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].entity_id.as_deref(), Some("entity"));
+    assert_eq!(rows[0].like_status.as_deref(), Some("LIKE"));
     assert_eq!(rows[0].video_id.as_deref(), Some("video"));
     assert_eq!(
         yt.get_library_upload_artist("artist", None)
@@ -1072,4 +1073,29 @@ async fn error_hints_and_json_locations_hide_private_values() {
     let private = Error::Json(serde_json::from_str::<u32>(r#""private-value""#).unwrap_err());
     assert!(!format!("{private} {}", private.hint()).contains("private-value"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn short_library_keeps_the_selected_tab_and_stops_after_confirmation() {
+    let mut data = sections(json!([{"musicShelfRenderer":{"contents":[track("A"),track("B")]}}]));
+    let tabs = data["contents"]["singleColumnBrowseResultsRenderer"]["tabs"]
+        .as_array_mut()
+        .unwrap();
+    tabs[0]["tabRenderer"]["selected"] = json!(true);
+    tabs.insert(
+        0,
+        json!({"tabRenderer":{"content":{"sectionListRenderer":{"contents":[]}}}}),
+    );
+    let page = data.to_string();
+    let (yt, server) = signed(&[&page, &page, &page]).await;
+    let songs = yt.get_library_songs(Some(100), true, None).await.unwrap();
+    assert_eq!(songs.len(), 2);
+    assert_eq!(
+        yt.get_library_songs(Some(0), false, None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(server.await.unwrap().len(), 3);
 }

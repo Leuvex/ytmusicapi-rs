@@ -80,6 +80,15 @@ impl Session {
             .get(AUTHORIZATION)
             .is_some_and(|v| v.as_bytes().starts_with(b"Bearer ") && v.len() > 7);
         if browser {
+            let cookies = clean.get_all(COOKIE);
+            if cookies.iter().nth(1).is_some() {
+                let joined = cookies
+                    .iter()
+                    .map(|v| v.to_str().map_err(|_| Error::Invalid("cookie")))
+                    .collect::<Result<Vec<_>>>()?
+                    .join("; ");
+                clean.insert(COOKIE, secret(&joined)?);
+            }
             browser::cookie(&clean)?;
             if clean.get("x-goog-authuser").is_none_or(|v| v.is_empty()) {
                 return Err(Error::Invalid("x-goog-authuser"));
@@ -98,10 +107,9 @@ impl Session {
     /// Replaces the destination with a plaintext JSON session file. The parent directory must
     /// exist. The file gets mode `0600` on Unix. Store it outside the project.
     pub async fn save(&self, path: impl AsRef<Path>) -> Result<()> {
-        let path = path.as_ref();
-        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-        if let Some((_, token)) = &self.oauth {
-            serde_json::to_writer(tmp.as_file_mut(), &*token.lock().await)?;
+        let path = path.as_ref().to_owned();
+        let bytes = if let Some((_, token)) = &self.oauth {
+            serde_json::to_vec(&*token.lock().await)?
         } else {
             let mut data = serde_json::Map::new();
             for (name, value) in &self.headers {
@@ -110,12 +118,22 @@ impl Session {
                     value.to_str().map_err(|_| Error::Invalid("header"))?.into(),
                 );
             }
-            serde_json::to_writer(tmp.as_file_mut(), &data)?;
-        }
-        tmp.flush()?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path).map_err(|e| e.error)?;
-        Ok(())
+            serde_json::to_vec(&data)?
+        };
+        tokio::task::spawn_blocking(move || {
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(&bytes)?;
+            tmp.flush()?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(path).map_err(|e| e.error)?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| Error::Io(std::io::Error::other("session writer failed")))?
     }
 }
 
@@ -156,7 +174,7 @@ impl YTMusic {
     }
 
     /// Builds base headers, fetching a visitor ID if necessary. Headers may contain cookies or a
-    /// bearer token. Never log them.
+    /// bearer token. Never log them. Missing visitor IDs are retried on the next request.
     pub async fn base_headers(&self) -> Result<HeaderMap> {
         self.base_headers_for(self.session(), crate::http::MUSIC_ORIGIN)
             .await

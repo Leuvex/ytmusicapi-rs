@@ -13,6 +13,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+fn saved(header: &Value) -> Value {
+    list(&header["buttons"])
+        .iter()
+        .find_map(|b| b["toggleButtonRenderer"]["isToggled"].as_bool())
+        .into()
+}
+
 fn episodes(rows: &[Value]) -> Result<Vec<Value>> {
     rows.iter()
         .filter_map(|r| r.get(EPISODE))
@@ -33,7 +40,7 @@ impl YTMusic {
         parse(result, "podcast.channel")
     }
 
-    /// Loads channel episodes using the browse ID and parameters from the same section.
+    /// Loads all pages of channel episodes using the browse ID and parameters from the same section.
     pub async fn get_channel_episodes(
         &self,
         channel_id: &str,
@@ -51,29 +58,39 @@ impl YTMusic {
         let (mut out, header, second) = podcast_page(&response)?;
         out["description"] =
             text(&header["description"]["musicDescriptionShelfRenderer"]["description"]).into();
-        out["saved"] = header["buttons"][1]["toggleButtonRenderer"]["isToggled"].clone();
+        out["saved"] = saved(header);
         let shelf = &second["musicShelfRenderer"];
-        let mut results = episodes(contents(shelf)?)?;
-        let token = Page::Shelf.token(shelf);
-        drop(response);
+        out["episodes"] = Value::Array(self.episode_pages(&body, shelf, limit).await?);
+        parse(out, "podcast")
+    }
+
+    async fn episode_pages(
+        &self,
+        body: &Value,
+        shelf: &Value,
+        limit: Option<usize>,
+    ) -> Result<Vec<Value>> {
+        let rows = contents(shelf)?;
+        let mut results = episodes(rows)?;
+        let (kind, token) = Page::Shelf.with_inline_token(shelf, rows);
         self.extend(
-            Page::Shelf,
-            &body,
+            kind,
+            body,
             token,
             &mut results,
             limit.unwrap_or(usize::MAX),
             episodes,
         )
         .await?;
-        out["episodes"] = Value::Array(results);
-        parse(out, "podcast")
+        Ok(results)
     }
 
-    /// Loads episodes from a playlist. `None` selects the signed-in user's new episodes feed,
+    /// Loads all episodes from a playlist. `None` selects the signed-in user's new episodes feed,
     /// which may be unavailable for some accounts.
     pub async fn get_episodes_playlist(&self, playlist_id: Option<&str>) -> Result<EpisodeList> {
         let id = self.readable_playlist(playlist_id.unwrap_or("RDPN"))?;
-        let data = self.browse(&format!("VL{id}")).await?;
+        let body = json!({"browseId":format!("VL{id}")});
+        let data = self.post("browse", &body, None).await?;
         let page = super::playlists::playlist_contents(&data)?;
         let edit = &data["header"]["musicEditablePlaylistDetailHeaderRenderer"];
         let header = if !edit.is_null() {
@@ -100,7 +117,7 @@ impl YTMusic {
         out["year"] = header["subtitle"]["runs"][2]["text"].clone();
         let shelf = &page["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]
             ["contents"][0]["musicShelfRenderer"];
-        out["episodes"] = Value::Array(episodes(contents(shelf)?)?);
+        out["episodes"] = Value::Array(self.episode_pages(&body, shelf, None).await?);
         parse(out, "episode.list")
     }
 
@@ -115,11 +132,10 @@ impl YTMusic {
         out["date"] = header["subtitle"]["runs"][0]["text"].clone();
         out["duration"] = progress["durationText"]["runs"][1]["text"].clone();
         out["progressPercentage"] = progress["playbackProgressPercentage"].clone();
-        out["saved"] = (header["buttons"][0]["toggleButtonRenderer"]["isToggled"] == true).into();
+        out["saved"] = saved(header);
         let buttons = list(&header["buttons"]);
         out["playlistId"] = buttons
-            .last()
-            .into_iter()
+            .iter()
             .flat_map(|b| list(&b["menuRenderer"]["items"]))
             .map(|i| &i["menuNavigationItemRenderer"])
             .find(|v| v["icon"]["iconType"] == "BROADCAST")

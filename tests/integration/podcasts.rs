@@ -11,7 +11,8 @@ use super::*;
 async fn podcast_continuation_and_episode_timestamps() {
     let header = json!({"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Title"}]},
         "description":{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"A "},{"text":"show"}]}}},
-        "buttons":[{},{"toggleButtonRenderer":{"isToggled":true}}]}});
+        "buttons":[{"menuRenderer":{"items":[{"menuNavigationItemRenderer":{"icon":{"iconType":"BROADCAST"},"navigationEndpoint":{"browseEndpoint":{"browseId":"MPSP1"}}}}]}},
+            {},{"toggleButtonRenderer":{"isToggled":true}},{}]}});
     let page = |second: Value| {
         json!({"contents":{"twoColumnBrowseResultsRenderer":{
             "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[header]}}}}],
@@ -32,7 +33,7 @@ async fn podcast_continuation_and_episode_timestamps() {
             {"text":"01:00","navigationEndpoint":{"watchEndpoint":{"startTimeSeconds":60}}}
         ]}}}),
     );
-    let (yt, server) = mock(&[&podcast, &more, &episode]).await;
+    let (yt, server) = mock(&[&podcast, &more, &episode, &podcast, &more]).await;
     let data = yt.get_podcast("PL", None).await.unwrap();
     assert_eq!(data.saved, Some(true));
     assert_eq!(data.description.as_deref(), Some("A show"));
@@ -40,7 +41,12 @@ async fn podcast_continuation_and_episode_timestamps() {
     assert_eq!(data.episodes[0].title.as_deref(), Some("First"));
     let episode = yt.get_episode("MPEDx").await.unwrap();
     assert_eq!(episode.description[0].seconds, Some(60));
+    assert_eq!(episode.saved, Some(true));
+    assert_eq!(episode.playlist_id.as_deref(), Some("MPSP1"));
+    let list = yt.get_episodes_playlist(Some("PL")).await.unwrap();
+    assert_eq!(list.episodes[0].title.as_deref(), Some("First"));
     let calls = server.await.unwrap();
+    assert_eq!(calls[4].1["browseId"], "VLPL");
     assert_eq!(calls[0].1["browseId"], "MPSPPL");
     assert_eq!(calls[2].1["browseId"], "MPEDx");
 }

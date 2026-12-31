@@ -25,7 +25,14 @@ pub(super) fn insert(headers: &mut HeaderMap, key: &str, value: &str) -> Result<
     ) {
         let name =
             HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Invalid("header name"))?;
-        headers.insert(name, secret(value.trim())?);
+        let value = secret(value.trim())?;
+        if name == COOKIE {
+            headers
+                .try_append(name, value)
+                .map_err(|_| Error::Invalid("too many cookies"))?;
+        } else {
+            headers.insert(name, value);
+        }
     }
     Ok(())
 }
@@ -58,23 +65,29 @@ pub(super) fn authorization(headers: &HeaderMap, origin: &str) -> Result<HeaderV
 
 /// Parses browser headers as `Name: value` lines or alternating names and values. Supply a
 /// `Cookie` containing `__Secure-3PAPISID` and `X-Goog-AuthUser`. Only [`Session::save`] writes a
-/// file.
+/// file. Split Cookie fields are joined in order.
 pub fn setup(raw: &str) -> Result<Session> {
     let mut headers = HeaderMap::new();
-    let mut pending = None;
-    for line in raw
+    let mut lines = raw
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with(':'))
-    {
-        if let Some(key) = pending.take() {
-            insert(&mut headers, key, line)?;
+        .filter(|l| !l.is_empty())
+        .peekable();
+    while let Some(line) = lines.next() {
+        if let Some(pseudo) = line.strip_prefix(':') {
+            if !pseudo.trim_end_matches(':').contains([':', ' ']) {
+                lines.next_if(|value| !value.contains(':'));
+            }
             continue;
         }
-        match line.split_once(':') {
-            Some((key, value)) if !value.is_empty() => insert(&mut headers, key, value)?,
-            _ => pending = Some(line.trim_end_matches(':')),
-        }
+        let (key, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = if value.is_empty() {
+            let Some(value) = lines.next() else { break };
+            value
+        } else {
+            value
+        };
+        insert(&mut headers, key, value)?;
     }
     Session::validated(headers)
 }

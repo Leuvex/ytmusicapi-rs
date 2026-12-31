@@ -74,8 +74,8 @@ impl YTMusic {
         Ok(page)
     }
 
-    /// Loads songs from an artist page, following continuations up to the requested limit. Without
-    /// a section link, returns the initial results.
+    /// Loads songs from an artist page, keeping the whole page that reaches the limit.
+    /// With a zero limit or no section link, returns the first available page.
     pub async fn get_artist_songs(
         &self,
         artist: &ArtistPage,

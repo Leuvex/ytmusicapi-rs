@@ -53,3 +53,29 @@ async fn profiles_and_channels_share_sections_but_keep_distinct_headers() {
     );
     assert_eq!(server.await.unwrap()[4].1["params"], "e");
 }
+
+#[tokio::test]
+async fn profile_follows_grid_and_inline_pages_in_order() {
+    let clip = |id| {
+        json!({"musicTwoRowItemRenderer":{
+            "title":{"runs":[{"text":"Clip"}]},
+            "subtitle":{"runs":[{"text":"Artist"},{"text":" • "},{"text":"Просмотры: 2,3 млн"}]},
+            "navigationEndpoint":{"watchEndpoint":{"videoId":id}}
+        }})
+    };
+    let page = sections(json!([{"gridRenderer":{"items":[clip("one")],
+        "continuations":[{"nextContinuationData":{"continuation":"first"}}]}}]))
+    .to_string();
+    let next = json!({"continuationContents":{"gridContinuation":{"items":[clip("two"),
+        {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"last"}}}}]}}}).to_string();
+    let last = json!({"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[clip("three")]}}]}).to_string();
+    let (yt, server) = mock(&[&page, &next, &last]).await;
+    let videos = yt.get_user_videos("channel", "params").await.unwrap();
+    assert_eq!(videos.len(), 3);
+    assert_eq!(videos[2].video_id.as_deref(), Some("three"));
+    assert_eq!(videos[1].views.as_deref(), Some("2,3 млн"));
+    let calls = server.await.unwrap();
+    assert!(calls[1].0.ends_with("continuation=first"));
+    assert_eq!(calls[1].1["params"], "params");
+    assert_eq!(calls[2].1["continuation"], "last");
+}

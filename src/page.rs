@@ -8,12 +8,27 @@ use crate::{Error, HomeFilter, Result, YTMusic};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 
+pub(crate) fn tab_content(tabs: &Value, fallback: usize) -> &Value {
+    let selected = crate::content::list(tabs)
+        .iter()
+        .map(|tab| &tab["tabRenderer"])
+        .find(|tab| tab["selected"] == true && tab["content"].is_object());
+    &selected.unwrap_or(&tabs[fallback]["tabRenderer"])["content"]
+}
+
+pub(crate) fn check_page_limit(loaded: usize) -> Result<()> {
+    if loaded >= 1000 {
+        return Err(Error::Format("pagination.limit"));
+    }
+    Ok(())
+}
+
 pub(crate) fn section_list(response: &Value) -> Result<&Value> {
     let contents = &response["contents"];
     let tabs = contents
         .get("singleColumnBrowseResultsRenderer")
         .unwrap_or(&contents["twoColumnBrowseResultsRenderer"]);
-    tabs["tabs"][0]["tabRenderer"]["content"]
+    tab_content(&tabs["tabs"], 0)
         .get("sectionListRenderer")
         .ok_or(Error::Format("browse.sectionListRenderer"))
 }
@@ -159,6 +174,8 @@ impl Cursor {
                 .ok_or(Error::Format("continuation.items"))?;
             let (kind, next) = if playlist {
                 Page::PlaylistShelf.with_inline_token(page, rows)
+            } else if matches!(self.kind, Page::Grid | Page::Shelf) {
+                self.kind.with_inline_token(page, rows)
             } else {
                 (self.kind, self.kind.token(page))
             };
@@ -175,6 +192,7 @@ impl Cursor {
                 [
                     crate::content::TILE,
                     crate::content::ROW,
+                    crate::content::EPISODE,
                     "playlistPanelVideoRenderer",
                     "playlistPanelVideoWrapperRenderer",
                 ]
@@ -201,6 +219,7 @@ pub struct Pager<'a, T> {
     body: Value,
     // A filtered search can have several shelves, each with its own continuation.
     pending: VecDeque<(Cursor, Parser<T>)>,
+    loaded: usize,
 }
 
 impl<'a, T> Pager<'a, T> {
@@ -211,6 +230,7 @@ impl<'a, T> Pager<'a, T> {
             items,
             home_filters: Box::default(),
             pending: VecDeque::new(),
+            loaded: 0,
         }
     }
 
@@ -233,7 +253,8 @@ impl<'a, T> Pager<'a, T> {
 
     /// Loads the next nonempty page and replaces `items` on success. Returns `false` at the end
     /// and leaves the last page intact. A failed read can be retried. Repeated tokens return
-    /// [`Error::PaginationLoop`].
+    /// [`Error::PaginationLoop`]. After 1,000 continuations the pager returns
+    /// `Error::Format("pagination.limit")` without sending another request.
     pub async fn next_page(&mut self) -> Result<bool> {
         if let Some(items) = self.more().await? {
             self.items = items;
@@ -244,7 +265,9 @@ impl<'a, T> Pager<'a, T> {
 
     async fn more(&mut self) -> Result<Option<Vec<T>>> {
         while let Some((cursor, parse)) = self.pending.front_mut() {
+            check_page_limit(self.loaded)?;
             let items = cursor.load(self.client, &self.body, &*parse).await?;
+            self.loaded += 1;
             if cursor.token.is_none() {
                 self.pending.pop_front();
             }
@@ -278,6 +301,7 @@ impl YTMusic {
     ) -> Result<()> {
         let mut cursor = Cursor::new(kind, token);
         while items.len() < limit && cursor.token.is_some() {
+            check_page_limit(cursor.seen.len())?;
             items.extend(cursor.load(self, body, &parse).await?);
         }
         Ok(())

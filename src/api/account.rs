@@ -19,8 +19,13 @@ impl YTMusic {
     pub async fn get_account_info(&self) -> Result<AccountInfo> {
         self.require_auth()?;
         let response = self.post("account/account_menu", &json!({}), None).await?;
-        let header = &response["actions"][0]["openPopupAction"]["popup"]["multiPageMenuRenderer"]["header"]
-            ["activeAccountHeaderRenderer"];
+        let header = list(&response["actions"])
+            .iter()
+            .find_map(|action| {
+                action["openPopupAction"]["popup"]["multiPageMenuRenderer"]["header"]
+                    .get("activeAccountHeaderRenderer")
+            })
+            .ok_or(Error::Format("account.header"))?;
         let name = header["accountName"]["runs"][0]["text"]
             .as_str()
             .ok_or(Error::Format("account.name"))?;

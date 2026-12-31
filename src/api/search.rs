@@ -267,7 +267,7 @@ impl YTMusic {
                 (None, Some(Scope::Uploads)) => 2,
                 _ => 0,
             };
-            data = &tabs["tabs"][index]["tabRenderer"]["content"];
+            data = crate::page::tab_content(&tabs["tabs"], index);
         }
         if let Some(out) = correction {
             *out = search_correction(&data["sectionListRenderer"]);
@@ -293,9 +293,19 @@ impl YTMusic {
             .filter(|row| row.get("musicShelfRenderer").is_some())
             .nth(1)
             .is_none();
+        let parse = move |rows: &[Value], category: Option<&str>| {
+            check_search_rows(rows, &[ROW], "search.items")?;
+            rows.iter()
+                .filter_map(|r| r.get(ROW))
+                .map(|v| search_item(v, kind, category))
+                .collect::<Result<Vec<_>>>()
+        };
+        let mut shelves = Vec::new();
+        let mut remaining = 0;
         for row in rows {
+            let mut cards = Vec::new();
             let (shelf, items, category) = if let Some(card) = row.get("musicCardShelfRenderer") {
-                results.items.push(self.top_result(card)?);
+                cards.push(self.top_result(card)?);
                 let mut items = if card.get("contents").is_some() {
                     contents(card)?
                 } else {
@@ -343,21 +353,21 @@ impl YTMusic {
             } else {
                 continue;
             };
-            let parse = move |rows: &[Value], category: Option<&str>| {
-                check_search_rows(rows, &[ROW], "search.items")?;
-                rows.iter()
-                    .filter_map(|r| r.get(ROW))
-                    .map(|v| search_item(v, kind, category))
-                    .collect::<Result<Vec<_>>>()
-            };
-            results.items.extend(parse(items, category.as_deref())?);
-            if kind.is_some()
-                && let Some(token) = Page::Search.token(shelf)
-            {
-                results.follow(Page::Search, Some(token), move |rows| {
+            cards.extend(parse(items, category.as_deref())?);
+            remaining += cards.len();
+            shelves.push((cards, Page::Search.token(shelf), category));
+        }
+        // Count all first pages before fetching more, keeping each shelf together.
+        for (cards, token, category) in shelves {
+            remaining -= cards.len();
+            results.items.extend(cards);
+            if kind.is_some() && token.is_some() {
+                results.follow(Page::Search, token, move |rows| {
                     parse(rows, category.as_deref())
                 });
-                results.fill(options.limit).await?;
+                results
+                    .fill(options.limit.saturating_sub(remaining))
+                    .await?;
             }
         }
         Ok(results)
@@ -421,25 +431,38 @@ impl YTMusic {
     fn top_result(&self, card: &Value) -> Result<Card> {
         let runs = &card["subtitle"]["runs"];
         let name = title(card);
-        let kind = infer_kind(browse_id(name).as_str(), &card["onTap"])
-            .or_else(|| {
-                runs[0]["text"]
+        let kind = match infer_kind(browse_id(name).as_str(), &card["onTap"]) {
+            Some(kind) => kind,
+            None => {
+                let label = runs[0]["text"]
                     .as_str()
-                    .map(|label| self.labels.kind(label))
-            })
-            .ok_or(Error::Format("search.subtitle"))?;
+                    .ok_or(Error::Format("search.subtitle"))?;
+                let Some(kind) = self.labels.kind(label) else {
+                    return Ok(Card::Unknown(card.clone()));
+                };
+                kind
+            }
+        };
         let category = text(&card["header"]["musicCardShelfHeaderBasicRenderer"]["title"]);
         let thumbnails = images(thumbnails(card));
         let meta = list(runs).get(2..).unwrap_or_default();
         let title = string(&name["text"]);
         let browse_id = string(browse_id(name));
         Ok(match kind {
+            "profile" => Card::Profile(Artist {
+                name: title,
+                browse_id,
+                category,
+                thumbnails,
+                handle: string(&runs[2]["text"]),
+                ..Default::default()
+            }),
             "artist" => Card::Artist(Artist {
                 name: title,
                 browse_id,
                 category,
                 thumbnails,
-                subscribers: first_word(&runs[2]["text"]).map(str::to_owned),
+                subscribers: count_label(&runs[2]["text"]).map(str::to_owned),
                 ..Default::default()
             }),
             "song" | "video" => {
@@ -465,10 +488,10 @@ impl YTMusic {
                     category,
                     thumbnails,
                     browse_id,
-                    audio_playlist_id: playlist_id(
-                        &card["buttons"][0]["buttonRenderer"]["command"],
-                    )
-                    .map(str::to_owned),
+                    audio_playlist_id: list(&card["buttons"])
+                        .iter()
+                        .find_map(|b| playlist_id(&b["buttonRenderer"]["command"]))
+                        .map(str::to_owned),
                     ..Default::default()
                 };
                 album_runs(&mut album, meta, false);
@@ -678,7 +701,11 @@ fn search_item(v: &Value, filter: Option<&str>, category: Option<&str>) -> Resul
                 browse_id,
                 category,
                 thumbnails,
-                live: Some(v["badges"][0]["liveBadgeRenderer"].is_object()),
+                live: Some(
+                    list(&v["badges"])
+                        .iter()
+                        .any(|b| b["liveBadgeRenderer"].is_object()),
+                ),
                 date: if dated {
                     string(&runs[offset]["text"])
                 } else {

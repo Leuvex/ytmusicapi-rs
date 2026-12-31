@@ -46,7 +46,7 @@ async fn timed_and_plain_text_do_not_share_mutable_context() {
     };
     let first = timed(json!([line]));
     let missing = timed(json!([line,{"lyricLine":"test2"}]));
-    let plain = r#"{"contents":{"sectionListRenderer":{"contents":[{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"ex"},{"text":"ample"}]}}}]}}}"#;
+    let plain = r#"{"contents":{"sectionListRenderer":{"contents":[{"musicDescriptionShelfRenderer":{"footer":{"simpleText":"Provider"},"description":{"runs":[{"text":"ex"},{"text":"ample"}]}}}]}}}"#;
     let (yt, server) = mock(&[&first, &missing, plain, "{}"]).await;
     let result = yt.get_lyrics("id", true).await.unwrap().unwrap();
     let Lyrics::Timed { lines, .. } = result else {
@@ -64,7 +64,9 @@ async fn timed_and_plain_text_do_not_share_mutable_context() {
     let result = yt.get_lyrics("id", true).await.unwrap().unwrap();
     assert!(matches!(result, Lyrics::Plain{text,..} if text=="test\ntest2"));
     let result = yt.get_lyrics("id", false).await.unwrap().unwrap();
-    assert!(matches!(result, Lyrics::Plain{text,..} if text=="example"));
+    assert!(
+        matches!(result, Lyrics::Plain{text,source:Some(s)} if text=="example" && s=="Provider")
+    );
     assert!(yt.get_lyrics("id", false).await.unwrap().is_none());
     let calls = server.await.unwrap();
     assert_eq!(
@@ -116,8 +118,8 @@ async fn credits_and_related_sections() {
             "title":{"runs":[{"text":title}]},"subtitle":{"runs":[{"text":"A"},{"text":", "},{"text":"B"}]}
         }})
     };
-    let credits = json!({"onResponseReceivedActions":[{"openPopupAction":{"popup":{
-        "dismissableDialogRenderer":{"sections":[section("Исполнитель"),section("Other")]}
+    let credits = json!({"onResponseReceivedActions":[{},{"openPopupAction":{"popup":{
+        "dismissableDialogRenderer":{"sections":[section("ИСПОЛНИТЕЛЬ"),section("Other")]}
     }}}]})
     .to_string();
     let (yt, server) = mock(&[

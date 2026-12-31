@@ -309,3 +309,37 @@ async fn artist_songs_keep_matching_link_params_and_accept_an_empty_playlist() {
     let calls = server.await.unwrap();
     assert_eq!(calls[1].1["params"], "all");
 }
+
+#[tokio::test]
+async fn localized_channel_sections_accept_space_variants_and_korean_titles() {
+    for (lang, heading, key) in [
+        ("de", "Singles & EPs", "singles"),
+        ("de", "Singles\u{a0}& EPs", "singles"),
+        ("ko", "재생목록", "playlists"),
+        ("ko", "팬들이 좋아할 만한 아티스트", "related"),
+    ] {
+        let mut page = sections(json!([{"musicCarouselShelfRenderer":{
+            "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":heading}]}}},
+            "contents":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Title"}]},
+                "navigationEndpoint":{"browseEndpoint":{"browseId":"VLtest"}}}}]
+        }}]));
+        page["header"] =
+            json!({"musicImmersiveHeaderRenderer":{"title":{"runs":[{"text":"Artist"}]}}});
+        let page = page.to_string();
+        let (addr, server) = serve(&[&page], lang, None).await;
+        let artist = client(addr, lang, None, None)
+            .get_artist("UC1")
+            .await
+            .unwrap();
+        assert_eq!(
+            match key {
+                "singles" => artist.singles.results.len(),
+                "playlists" => artist.playlists.results.len(),
+                _ => artist.related.results.len(),
+            },
+            1,
+            "{heading}"
+        );
+        server.await.unwrap();
+    }
+}

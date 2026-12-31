@@ -37,6 +37,13 @@ pub(crate) struct Labels {
     credits: [&'static str; 4],
 }
 
+fn normalized(title: &str) -> String {
+    title
+        .trim()
+        .to_lowercase()
+        .replace(['\u{a0}', '\u{202f}'], " ")
+}
+
 impl Labels {
     pub fn credit(&self, title: &str) -> Option<&'static str> {
         const KEYS: [&str; 4] = [
@@ -45,9 +52,10 @@ impl Labels {
             "produced_by",
             "music_metadata_provided_by",
         ];
+        let title = normalized(title);
         self.credits
             .iter()
-            .position(|s| *s == title)
+            .position(|s| normalized(s) == title)
             .map(|i| KEYS[i])
     }
 
@@ -61,30 +69,48 @@ impl Labels {
     }
 
     pub fn matches(&self, kind: &str, title: &str, single_shelf: bool) -> bool {
-        let lower = title.to_lowercase();
+        let lower = normalized(title);
         let Some(i) = KINDS.iter().position(|&k| k == kind) else {
             return false;
         };
-        let matches = |word: &str| lower.contains(word) || Self::alias(word, &lower);
+        let matches = |word: &str| {
+            Self::alias(word, &lower)
+                || if word.chars().count() == 1 {
+                    lower
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|part| part == word)
+                } else {
+                    lower.contains(word)
+                }
+        };
         // A server-filtered shelf may use an unfamiliar plural or a completely different word.
-        matches(self.kinds[i]) || (single_shelf && !self.kinds.iter().any(|word| matches(word)))
+        matches(self.kinds[i])
+            || (single_shelf
+                && !self
+                    .kinds
+                    .iter()
+                    .any(|word| lower.contains(word) || Self::alias(word, &lower)))
     }
 
-    pub fn kind(&self, title: &str) -> &'static str {
-        let text = title.to_lowercase();
+    pub fn kind(&self, title: &str) -> Option<&'static str> {
+        let text = normalized(title);
         self.kinds
             .iter()
             .position(|s| *s == text || Self::alias(s, &text))
-            .map_or("album", |i| KINDS[i])
+            .map(|i| KINDS[i])
     }
 
     pub fn channel(&self, title: &str) -> Option<&'static str> {
-        let text = title.to_lowercase();
+        let text = normalized(title);
         self.channels
             .iter()
             .position(|&s| {
                 s == text
                     || match s {
+                        "팬들이 좋아할 만한 아티스트" => matches!(
+                            text.as_str(),
+                            "팬들이 좋아할 만한 음악" | "fans might also like"
+                        ),
                         "ролики" => text == "видео",
                         "связанные с" => text == "похожие исполнители",
                         "плейлисты" => {
@@ -103,7 +129,7 @@ impl Labels {
     const ALL: &'static [(&'static str, Labels)] = &[
         ("ar", Labels {
             credits: ["أداء","تأليف","إنتاج","الجهة التي قدّمت البيانات الوصفية للمحتوى الموسيقي"],
-            kinds: ["ألبوم","فنان","قائمةالتشغيل","أغنية","فيديو","محطة","الملف الشخصي","بودكاست","حلقة"],
+            kinds: ["ألبوم","فنان","قائمة التشغيل","أغنية","فيديو","محطة","الملف الشخصي","بودكاست","حلقة"],
             channels: ["ألبومات","أغانٍ منفردة وحلقات","الكتب المسموعة والعروض","أشرطة فيديو","قوائم التشغيل","ذات صلة","أحدث الحلقات","بودكاست"],
         }),
         ("cs", Labels {
@@ -114,7 +140,7 @@ impl Labels {
         ("de", Labels {
             credits: ["Interpretiert von","Geschrieben von","Produziert von","Musik-Metadaten von"],
             kinds: ["album","künstler","playlist","titel","video","sender","profil","podcast","folge"],
-            channels: ["alben","singles & eps","hörbücher und serien","videos","playlists","das könnte fans auch gefallen","neueste folgen","podcasts"],
+            channels: ["alben","singles & eps","hörbücher und serien","videos","playlists","das könnte fans auch gefallen","neueste folgen","podcasts"],
         }),
         ("en", Labels {
             credits: ["Performed by","Written by","Produced by","Music metadata provided by"],
@@ -149,7 +175,7 @@ impl Labels {
         ("ko", Labels {
             credits: ["연주","작곡","프로듀싱","음악 메타데이터 제공"],
             kinds: ["앨범","아티스트","재생목록","노래","동영상","스테이션","프로필","팟캐스트","에피소드"],
-            channels: ["앨범","싱글 및 ep","오디오북 및 프로그램","동영상","재싱목록","fans might also like","최신 에피소드","팟캐스트"],
+            channels: ["앨범","싱글 및 ep","오디오북 및 프로그램","동영상","재생목록","팬들이 좋아할 만한 아티스트","최신 에피소드","팟캐스트"],
         }),
         ("nl", Labels {
             credits: ["Uitgevoerd door","Geschreven door","Geproduceerd door","Muzikale metadata van"],
@@ -173,7 +199,7 @@ impl Labels {
         }),
         ("ur", Labels {
             credits: ["پرفارمنس منجانب","مصنفین","پروڈیوسرز","میوزک میٹا ڈیٹا فراہم کردہ بذریعہ"],
-            kinds: ["البم","فنکار","پلے لسٹ","نغمہ","ویڈیو","اسٹیشن","پروفائ","پوڈکاسٹ","ایپی سوڈ"],
+            kinds: ["البم","فنکار","پلے لسٹ","نغمہ","ویڈیو","اسٹیشن","پروفائل","پوڈکاسٹ","ایپی سوڈ"],
             channels: ["البمز","سنگلز اور eps","آڈیو بکس اور شوز","ویڈیوز","پلے لسٹس","متعلقہ","تازہ ترین ایپی سوڈز","پوڈکاسٹس"],
         }),
         ("zh_CN", Labels {
@@ -201,8 +227,8 @@ pub(crate) fn seconds_label(value: &str) -> Option<u64> {
     let value = value.trim();
     let end = value.find(|c: char| !c.is_ascii_digit())?;
     let unit = value[end..].trim().trim_end_matches('.');
-    match unit {
-        "s" | "sec" | "secs" | "seg" | "Sek" | "sn" | "с" | "сек" | "ث" | "ثانية" | "ثوان"
+    match unit.to_lowercase().as_str() {
+        "s" | "sec" | "secs" | "seg" | "sek" | "sn" | "с" | "сек" | "ث" | "ثانية" | "ثوان"
         | "ثوانٍ" | "सेकंड" | "सेकेंड" | "سیکنڈ" | "秒" | "초" => {
             value[..end].parse().ok()
         }

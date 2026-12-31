@@ -106,6 +106,7 @@ async fn recap_distinguishes_empty_results_from_invalid_data_and_expired_session
 #[tokio::test]
 async fn recap_details_keep_localized_notices_and_direct_music_shelves_in_one_read() {
     let data = sections(json!([
+        {"extraSectionRenderer":{}},
         {"messageRenderer":{"text":{"runs":[{"text":"One "},{"text":"notice"}]}}},
         {"itemSectionRenderer":{"contents":[
             {"linearLayoutViewModel":{"items":[{"basicContentViewModel":{"paragraphs":[

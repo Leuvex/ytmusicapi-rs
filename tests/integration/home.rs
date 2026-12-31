@@ -375,7 +375,7 @@ async fn spoken_audio_duration_ignores_dates_counts_and_linked_names() {
     let mut explicit = tile("10 sec");
     explicit["musicTwoRowItemRenderer"]["lengthText"] = json!({"simpleText":"1:02"});
     let page = sections(json!([{"gridRenderer":{"items":[
-        tile("30 сек."),tile("12秒"),tile("15초"),tile("2:05"),tile("42 views"),explicit
+        tile("30 СЕК."),tile("12秒"),tile("15초"),tile("2:05"),tile("42 views"),explicit
     ]}}]))
     .to_string();
     let (yt, server) = mock(&[&page]).await;
@@ -393,7 +393,7 @@ async fn spoken_audio_duration_ignores_dates_counts_and_linked_names() {
     assert_eq!(
         durations,
         [
-            (Some("30 сек."), Some(30)),
+            (Some("30 СЕК."), Some(30)),
             (Some("12秒"), Some(12)),
             (Some("15초"), Some(15)),
             (Some("2:05"), Some(125)),

@@ -54,7 +54,7 @@ impl YTMusic {
         .await
     }
     /// Lists saved songs. Response validation requires a finite limit. For short pages the client
-    /// tries up to four reads and keeps the longest response.
+    /// tries up to four reads and keeps the longest response. Matching final pages end validation.
     pub async fn get_library_songs(
         &self,
         limit: Option<usize>,
@@ -194,6 +194,7 @@ impl YTMusic {
             } else {
                 0
             };
+            let mut previous = None;
             for _ in 0..4 {
                 let data = self.post("browse", &body, token.as_deref()).await?;
                 let (rows, next) = kind.page(&data, token.is_none())?;
@@ -205,9 +206,10 @@ impl YTMusic {
                 {
                     best = Some((items, next.map(str::to_owned)));
                 }
-                if complete {
+                if complete || (next.is_none() && previous.as_deref() == Some(rows)) {
                     break;
                 }
+                previous = next.is_none().then(|| rows.to_vec());
             }
             let (items, next) = best.ok_or(Error::Format("library page"))?;
             if items.is_empty() && token.is_some() {
@@ -217,6 +219,7 @@ impl YTMusic {
             let Some(next) = next.filter(|_| results.len() < limit) else {
                 break;
             };
+            crate::page::check_page_limit(seen.len())?;
             if !seen.insert(next.clone()) {
                 return Err(Error::PaginationLoop);
             }
@@ -247,16 +250,15 @@ impl Collection {
     fn page(self, data: &Value, first: bool) -> Result<(&[Value], Option<&str>)> {
         let grid = matches!(self, Playlists | Albums | Podcasts);
         let shelf = if first {
-            let tabs = data["contents"]["singleColumnBrowseResultsRenderer"]["tabs"]
+            let tabs = &data["contents"]["singleColumnBrowseResultsRenderer"]["tabs"];
+            let all = tabs.as_array().ok_or(Error::Format("library.tabs"))?;
+            let rows = crate::page::tab_content(tabs, 0)["sectionListRenderer"]["contents"]
                 .as_array()
-                .ok_or(Error::Format("library.tabs"))?;
-            let sections = |i: usize| {
-                &tabs.get(i).unwrap_or(&Value::Null)["tabRenderer"]["content"]["sectionListRenderer"]
-                    ["contents"]
-            };
-            let rows = sections(0)
-                .as_array()
-                .or_else(|| sections(if tabs.len() < 3 { 1 } else { 2 }).as_array())
+                .or_else(|| {
+                    all.iter().find_map(|tab| {
+                        tab["tabRenderer"]["content"]["sectionListRenderer"]["contents"].as_array()
+                    })
+                })
                 .ok_or(Error::Format("library.sections"))?;
             let key = if grid {
                 "gridRenderer"
@@ -330,7 +332,7 @@ pub(super) fn artists(items: &[Value]) -> Result<Vec<Artist>> {
                     Some("MUSIC_PAGE_TYPE_ARTIST") => Some("artist".into()),
                     other => other.map(str::to_owned),
                 },
-                subscribers: first_word(&column(v, 1)[0]["text"])
+                subscribers: count_label(&column(v, 1)[0]["text"])
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned),
                 ..Default::default()

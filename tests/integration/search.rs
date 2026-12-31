@@ -404,7 +404,7 @@ async fn search_pages_follow_each_matching_shelf_in_order() {
     };
     let a = more("a");
     let b = more("b");
-    let (yt, server) = mock(&[&first, &a, &b, &first, &a, &b]).await;
+    let (yt, server) = mock(&[&first, &a, &b, &first, &a, &b, &first]).await;
     let opts = SearchOptions {
         filter: Some(Filter::Songs),
         ..Default::default()
@@ -426,6 +426,12 @@ async fn search_pages_follow_each_matching_shelf_in_order() {
             .collect::<Vec<_>>(),
         ["A", "a", "B", "b"]
     );
+    let first_only = yt
+        .search("x", SearchOptions { limit: 2, ..opts })
+        .await
+        .unwrap();
+    assert_eq!(first_only.len(), 2);
+    assert_eq!(first_only[1].track().unwrap().title.as_deref(), Some("B"));
     let calls = server.await.unwrap();
     assert!(calls[1].0.ends_with("continuation=A"));
     assert!(calls[2].0.ends_with("continuation=B"));
@@ -628,7 +634,9 @@ async fn spelling_uses_the_requested_tab_and_keeps_empty_and_exact_searches() {
     let tab = |items: Value| json!({"tabRenderer":{"content":{"sectionListRenderer":{"contents":items}}}});
     let tabs = json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[
         tab(json!([{"showingResultsForRenderer":{"correctedQuery":{"simpleText":"Wrong tab"}}}])),
-        tab(json!([{"didYouMeanRenderer":{"navigationEndpoint":{"searchEndpoint":{"query":"Music"}}}}]))
+        tab(json!([])), {"tabRenderer":{"selected":true,"content":{"sectionListRenderer":{"contents":[
+            {"didYouMeanRenderer":{"navigationEndpoint":{"searchEndpoint":{"query":"Music"}}}}
+        ]}}}}
     ]}}}).to_string();
     let exact = json!({"contents":{"sectionListRenderer":{"contents":[{"didYouMeanRenderer":{
         "correctedQuery":{"runs":[{"text":" "}]}
@@ -882,7 +890,7 @@ async fn top_results_keep_album_playlist_and_episode_links() {
     let head = &mut album["musicCardShelfRenderer"];
     head["header"] = json!({"musicCardShelfHeaderBasicRenderer":{"title":{"runs":[{"text":"Лучший "},{"text":"результат"}]}}});
     head["buttons"] =
-        json!([{"buttonRenderer":{"command":{"watchPlaylistEndpoint":{"playlistId":"OLA1"}}}}]);
+        json!([{},{"buttonRenderer":{"command":{"watchPlaylistEndpoint":{"playlistId":"OLA1"}}}}]);
     head["subtitle"]["runs"][4]["text"] = json!("1:02:03");
     head["contents"] =
         json!([{"messageRenderer":{"text":{"runs":[{"text":"Tracks"}]}}},row("Song")]);
@@ -990,4 +998,90 @@ async fn suggestion_removal_reports_each_feedback_result() {
         server.await.unwrap()[0].1["feedbackTokens"],
         json!(["b", "a"])
     );
+}
+
+#[tokio::test]
+async fn search_keeps_numeric_artists_and_reads_all_badges() {
+    let mut items = Vec::new();
+
+    let artists = ["50 Cent", "3 Doors Down", "21 Savage", "1999", "Maroon 5"];
+    for artist in artists {
+        let mut item = row("Song");
+        let data = &mut item["musicResponsiveListItemRenderer"];
+        data["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"] =
+            json!([{"text":artist},{"text":" • "},{"text":"1,5 млн просмотров"}]);
+        data["badges"] = json!([
+            {"musicInlineBadgeRenderer":{"accessibilityData":{"accessibilityData":{"label":"Other"}}}},
+            {"musicInlineBadgeRenderer":{"icon":{"iconType":"MUSIC_EXPLICIT_BADGE"}}},
+            {"liveBadgeRenderer":{}}
+        ]);
+        items.push(item);
+    }
+    let mut other = row("Other");
+    let v = &mut other["musicResponsiveListItemRenderer"];
+    v["badges"] = json!([items[0]["musicResponsiveListItemRenderer"]["badges"][0]]);
+    v["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"] =
+        json!([{"text":"1:02:03:04"}]);
+    items.push(other);
+    let page = json!({"contents":{"sectionListRenderer":{"contents":[
+        {"musicShelfRenderer":{"contents":items}}
+    ]}}})
+    .to_string();
+    let (yt, server) = mock(&[&page, &page]).await;
+    let opts = |f| SearchOptions {
+        filter: Some(f),
+        ..Default::default()
+    };
+    let songs = yt.search("x", opts(Filter::Songs)).await.unwrap();
+    for (item, name) in songs.iter().zip(artists) {
+        let song = item.track().unwrap();
+        assert_eq!(song.artists[0].name.as_deref(), Some(name));
+        assert_eq!(song.views.as_deref(), Some("1,5 млн"));
+        assert!(song.year.is_none());
+        assert_eq!(song.is_explicit, Some(true));
+    }
+    let other = songs[artists.len()].track().unwrap();
+    assert_eq!(other.is_explicit, Some(false));
+    assert!(other.duration_seconds.is_none());
+    let episodes = yt.search("x", opts(Filter::Episodes)).await.unwrap();
+    assert!(matches!(&episodes[0],Card::Episode(e) if e.live == Some(true)));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn localized_top_cards_and_short_category_names() {
+    for (lang, label) in [
+        ("ar", "قائمة التشغيل"),
+        ("ur", "پروفائل"),
+        ("ja", "新しい種類"),
+    ] {
+        let page = json!({"contents":{"sectionListRenderer":{"contents":[
+            {"musicCardShelfRenderer":{"title":{"runs":[{"text":"Name"}]},"subtitle":{"runs":[{"text":label}]}}}
+        ]}}}).to_string();
+        let (addr, server) = serve(&[&page], lang, None).await;
+        let hits = client(addr, lang, None, None)
+            .search("x", Default::default())
+            .await
+            .unwrap();
+        assert!(matches!(
+            (lang, &hits[0]),
+            ("ar", Card::Playlist(_)) | ("ur", Card::Profile(_)) | ("ja", Card::Unknown(_))
+        ));
+        server.await.unwrap();
+    }
+    let shelf = |name: &str| json!({"musicShelfRenderer":{"title":{"simpleText":name},"contents":[row(name)]}});
+    let page =
+        json!({"contents":{"sectionListRenderer":{"contents":[shelf("曲"),shelf("作曲家")]}}})
+            .to_string();
+    let single =
+        json!({"contents":{"sectionListRenderer":{"contents":[shelf("作曲家")]}}}).to_string();
+    let (addr, server) = serve(&[&page, &single], "ja", None).await;
+    let client = client(addr, "ja", None, None);
+    let opts = SearchOptions {
+        filter: Some(Filter::Songs),
+        ..Default::default()
+    };
+    assert_eq!(client.search("x", opts).await.unwrap().len(), 1);
+    assert!(client.search("x", opts).await.unwrap().is_empty());
+    server.await.unwrap();
 }

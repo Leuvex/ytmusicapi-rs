@@ -14,7 +14,7 @@ fn response(rows: Value) -> String {
 #[tokio::test]
 async fn mood_buttons_and_mixed_playlist_selection() {
     let buttons = response(
-        json!([{"gridRenderer":{"header":{"gridHeaderRenderer":{"title":{"runs":[{"text":"Жанры"}]}}},
+        json!([{"messageRenderer":{}},{"gridRenderer":{"header":{"gridHeaderRenderer":{"title":{"runs":[{"text":"Жанры"}]}}},
         "items":[{"musicNavigationButtonRenderer":{"buttonText":{"runs":[{"text":"А"}]},
             "clickCommand":{"browseEndpoint":{"params":"tag"}}}}]}}]),
     );
@@ -73,7 +73,9 @@ async fn explore_keeps_ranks_only_for_top_songs() {
 #[tokio::test]
 async fn explore_and_charts_handle_missing_sections() {
     let empty = response(json!([
-        carousel("unrecognized", json!([])),
+        {"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[
+            {"navigationEndpoint":{"browseEndpoint":{"browseId":"unrecognized"}}}
+        ]}}}}},
         carousel("FEmusic_new_releases_albums", json!([]))
     ]));
     let menu = json!({"musicShelfRenderer":{"subheaders":[{"musicSideAlignedItemRenderer":{
@@ -89,6 +91,7 @@ async fn explore_and_charts_handle_missing_sections() {
         "",
         json!([{"musicResponsiveListItemRenderer":{
             "navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}},
+            "flexColumns":[{},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Подписчики: 4,5 млн"}]}}}],
             "customIndexColumn":{"musicCustomIndexColumnRenderer":{
                 "text":{"runs":[{"text":"7"}]},"icon":{"iconType":"ARROW_DROP_UP"}
             }}
@@ -101,6 +104,7 @@ async fn explore_and_charts_handle_missing_sections() {
     let charts = yt.get_charts("US").await.unwrap();
     assert_eq!(charts.videos[0].playlist_id.as_deref(), Some("123"));
     assert!(charts.genres.is_empty());
+    assert_eq!(charts.artists[0].subscribers.as_deref(), Some("4,5 млн"));
     let charts = yt.get_charts("IN").await.unwrap();
     assert_eq!(charts.daily[0].playlist_id.as_deref(), Some("1"));
     assert_eq!(charts.weekly[0].playlist_id.as_deref(), Some("2"));
@@ -490,5 +494,54 @@ async fn explore_groups_releases_moods_and_episodes_by_destination() {
             .as_deref(),
         Some("MPSP1")
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn unique_tokens_cannot_trigger_unlimited_automatic_requests() {
+    let mut pages = vec![
+        sections(json!([{"gridRenderer":{"items":[],
+        "continuations":[{"nextContinuationData":{"continuation":"0"}}]}}]))
+        .to_string(),
+    ];
+    for token in 1..=1000 {
+        pages.push(json!({"continuationContents":{"gridContinuation":{
+            "items":[{"musicTwoRowItemRenderer":{"navigationEndpoint":{"watchEndpoint":{"videoId":"v"}}}}],
+            "continuations":[{"nextContinuationData":{"continuation":token.to_string()}}]
+        }}}).to_string());
+    }
+    let (yt, server) = mock(&pages.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    assert!(matches!(
+        yt.get_new_videos(None).await,
+        Err(Error::Format("pagination.limit"))
+    ));
+    assert_eq!(server.await.unwrap().len(), 1001);
+}
+
+#[tokio::test]
+async fn charts_use_headings_before_position_or_country() {
+    let chart = |heading: &str, id: &str| {
+        let mut shelf = carousel(
+            "",
+            json!([{"musicTwoRowItemRenderer":{
+                "title":{"runs":[{"text":"chart","navigationEndpoint":{"browseEndpoint":{"browseId":id}}}]}
+            }}]),
+        );
+        shelf["musicCarouselShelfRenderer"]["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]
+            ["runs"][0]["text"] = json!(heading);
+        shelf
+    };
+    let menu = json!({"musicShelfRenderer":{"subheaders":[{},{"musicSideAlignedItemRenderer":{
+        "startItems":[{},{"musicSortFilterButtonRenderer":{"title":{"runs":[{"text":"Canada"}]}}}]
+    }}]}});
+    let page = response(json!([{"notice":{}},menu, chart("Weekly charts","VLW"),
+        chart("По жанрам","VLG"),chart("Daily charts","VLD"),chart("By language","VLL")]));
+    let (yt, server) = mock(&[&page]).await;
+    let data = yt.get_charts("CA").await.unwrap();
+    assert_eq!(data.weekly[0].playlist_id.as_deref(), Some("W"));
+    assert_eq!(data.daily[0].playlist_id.as_deref(), Some("D"));
+    assert_eq!(data.genres[0].playlist_id.as_deref(), Some("G"));
+    assert_eq!(data.languages[0].playlist_id.as_deref(), Some("L"));
+    assert!(data.videos.is_empty());
     server.await.unwrap();
 }

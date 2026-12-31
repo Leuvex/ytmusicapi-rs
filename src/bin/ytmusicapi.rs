@@ -42,7 +42,11 @@ async fn run() -> Result<()> {
                 ));
             }
             let mut raw = String::new();
-            io::stdin().read_to_string(&mut raw)?;
+            const LIMIT: u64 = 1024 * 1024;
+            io::stdin().take(LIMIT + 1).read_to_string(&mut raw)?;
+            if raw.len() as u64 > LIMIT {
+                return Err(Error::Invalid("browser headers exceed 1 MiB"));
+            }
             setup(&raw)?
                 .save(output.unwrap_or_else(|| "browser.json".into()))
                 .await?;

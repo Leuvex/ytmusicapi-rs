@@ -33,7 +33,7 @@ impl YTMusic {
             {
                 std::slice::from_ref(section)
             } else {
-                return Err(Error::Format("recap.section"));
+                continue;
             };
             for row in rows {
                 if let Some(message) = text(&row["messageRenderer"]["text"]) {

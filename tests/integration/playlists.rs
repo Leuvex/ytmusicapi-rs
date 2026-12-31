@@ -1046,7 +1046,7 @@ async fn playlist_header_separates_author_views_and_total_from_loaded_tracks() {
         "secondSubtitle":{"runs":[{"text":"123 views"},{},{"text":"51 songs"},{},{"text":"2 hours"}]}
     }});
     let page = json!({"contents":{"twoColumnBrowseResultsRenderer":{
-        "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[header]}}}}],
+        "tabs":[{},{"tabRenderer":{"selected":true,"content":{"sectionListRenderer":{"contents":[header]}}}}],
         "secondaryContents":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":[track("Song")]}}]}}
     }}}).to_string();
     let (yt, server) = mock(&[&page]).await;

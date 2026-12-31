@@ -80,15 +80,7 @@ impl YTMusic {
         }
         let response = self.post("browse", &body, None).await?;
         // Signed-in feeds can start with an empty tab before the selected one.
-        let tabs = &response["contents"]["singleColumnBrowseResultsRenderer"]["tabs"];
-        let page = match list(tabs)
-            .iter()
-            .map(|t| &t["tabRenderer"])
-            .find(|t| t["selected"] == true)
-        {
-            Some(tab) => &tab["content"]["sectionListRenderer"],
-            None => section_list(&response)?,
-        };
+        let page = section_list(&response)?;
         let mut feed = Pager::new(self, body, mixed(contents(page)?)?);
         feed.home_filters = list(&page["header"]["chipCloudRenderer"]["chips"])
             .iter()

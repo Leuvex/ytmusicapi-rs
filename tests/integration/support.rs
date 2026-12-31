@@ -397,3 +397,77 @@ async fn cli_oauth_saves_only_the_session_after_device_approval() {
     assert_eq!(calls[0].0, "/o/oauth2/device/code");
     assert_eq!(calls[1].0, "/token");
 }
+
+#[tokio::test]
+async fn missing_site_settings_are_retried_and_decoys_are_ignored() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let yt = client(listener.local_addr().unwrap(), "ru", None, None);
+    let server = tokio::spawn(async move {
+        for body in [
+            r#"{"VISITOR_DATA":""}"#,
+            &format!(r#"["VISITOR_DATA","jsUrl"]{SITE}"#),
+        ] {
+            let mut socket = accept(&listener).await;
+            let mut buf = [0; 4096];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            let msg = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(msg.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        }
+    });
+    assert!(matches!(
+        yt.base_headers().await,
+        Err(ytmusicapi::Error::Format("site.visitor"))
+    ));
+    assert!(yt.base_headers().await.unwrap()["x-goog-visitor-id"] == "guest");
+    assert!(
+        yt.get_basejs_url()
+            .await
+            .unwrap()
+            .ends_with("/test/base.js")
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_chunked_api_response_stops_without_retrying_the_write() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let session = Session::from_json(
+        r#"{"authorization":"Bearer test","x-goog-visitor-id":"guest"}"#,
+        None,
+    )
+    .unwrap();
+    let yt = client(listener.local_addr().unwrap(), "ru", Some(session), None);
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let mut socket = accept(&listener).await;
+            let mut buf = [0; 4096];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let block = vec![b' '; 1024 * 1024];
+            for _ in 0..32 {
+                socket.write_all(b"100000\r\n").await.unwrap();
+                socket.write_all(&block).await.unwrap();
+                socket.write_all(b"\r\n").await.unwrap();
+            }
+            socket.write_all(b"2\r\n{}\r\n0\r\n\r\n").await.unwrap();
+        }
+    });
+    assert!(matches!(
+        yt.search("test", Default::default()).await,
+        Err(ytmusicapi::Error::Format("response too large"))
+    ));
+    assert!(matches!(
+        yt.edit_song_library_status(&["test"]).await,
+        Err(ytmusicapi::Error::UnknownOutcome)
+    ));
+    server.await.unwrap();
+}

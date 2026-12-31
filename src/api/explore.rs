@@ -29,7 +29,9 @@ impl YTMusic {
         let response = self.browse("FEmusic_moods_and_genres").await?;
         let mut result = BTreeMap::new();
         for row in contents(section_list(&response)?)? {
-            let grid = &row["gridRenderer"];
+            let Some(grid) = row.get("gridRenderer") else {
+                continue;
+            };
             let heading = title(&grid["header"]["gridHeaderRenderer"])["text"]
                 .as_str()
                 .ok_or(Error::Format("moods.heading"))?;
@@ -269,22 +271,21 @@ fn explore(response: &Value) -> Result<Explore> {
         let Some(id) = browse_id(title(heading)).as_str() else {
             continue;
         };
-        let rows = contents(shelf)?;
-        let tiles = rows.iter().filter_map(|r| r.get(TILE));
+        let tiles = || -> Result<_> { Ok(contents(shelf)?.iter().filter_map(|r| r.get(TILE))) };
         match id {
             NEW_ALBUMS => {
-                result.new_releases = tiles
+                result.new_releases = tiles()?
                     .map(|v| parse(album(v), "explore.album"))
                     .collect::<Result<_>>()?
             }
             NEW_VIDEOS => {
-                result.new_videos = tiles
+                result.new_videos = tiles()?
                     .map(|v| parse(video(v), "explore.video"))
                     .collect::<Result<_>>()?
             }
             "FEmusic_moods_and_genres" => result.moods_and_genres = categories(&shelf["contents"])?,
             "FEmusic_top_non_music_audio_episodes" => {
-                result.top_episodes = rows
+                result.top_episodes = contents(shelf)?
                     .iter()
                     .filter_map(|r| r.get(EPISODE))
                     .map(|v| {
@@ -297,7 +298,7 @@ fn explore(response: &Value) -> Result<Explore> {
             _ if id.starts_with("VLPL") || id.starts_with("VLOLA") => {
                 let top = id.starts_with("VLPL");
                 let mut items = Vec::new();
-                for data in rows.iter().filter_map(|r| r.get(ROW)) {
+                for data in contents(shelf)?.iter().filter_map(|r| r.get(ROW)) {
                     let mut item = flat(data)?;
                     if top {
                         (item.rank, item.trend) = rank(data);
@@ -325,7 +326,7 @@ fn chart_artist(data: &Value) -> Artist {
     Artist {
         name: string(&column(data, 0)[0]["text"]),
         browse_id: string(browse_id(data)),
-        subscribers: first_word(&column(data, 1)[0]["text"]).map(str::to_owned),
+        subscribers: count_label(&column(data, 1)[0]["text"]).map(str::to_owned),
         thumbnails: images(thumbnails(data)),
         rank,
         trend,
@@ -333,12 +334,46 @@ fn chart_artist(data: &Value) -> Artist {
     }
 }
 
+fn chart_group<'a>(shelf: &Value, charts: &'a mut Charts) -> Option<&'a mut Vec<crate::Playlist>> {
+    let title = text(&shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"])?;
+    let mut videos = false;
+    for word in title.to_lowercase().split(|c: char| !c.is_alphabetic()) {
+        match word {
+            "genre" | "genres" | "жанры" | "жанрам" => return Some(&mut charts.genres),
+            "language" | "languages" | "языки" | "языкам" => {
+                return Some(&mut charts.languages);
+            }
+            "daily" | "ежедневно" | "ежедневные" | "день" => {
+                return Some(&mut charts.daily);
+            }
+            "weekly" | "еженедельно" | "еженедельные" | "неделю" => {
+                return Some(&mut charts.weekly);
+            }
+            "videos" | "клипы" | "видео" => videos = true,
+            _ => {}
+        }
+    }
+    videos.then_some(&mut charts.videos)
+}
+
+fn chart_playlists(rows: &[Value]) -> Result<Vec<crate::Playlist>> {
+    rows.iter()
+        .filter_map(|r| r.get(TILE))
+        .map(|v| parse(playlist(v, true)?, "chart.playlist"))
+        .collect()
+}
+
 fn charts(response: &Value, country: &str) -> Result<Charts> {
-    let (first, rows) = contents(section_list(response)?)?
-        .split_first()
+    let rows = contents(section_list(response)?)?;
+    let menu = rows
+        .iter()
+        .find_map(|row| {
+            find_object(
+                &row["musicShelfRenderer"]["subheaders"],
+                "musicSortFilterButtonRenderer",
+            )
+        })
         .ok_or(Error::Format("charts.menu"))?;
-    let menu = &first["musicShelfRenderer"]["subheaders"][0]["musicSideAlignedItemRenderer"]["startItems"]
-        [0]["musicSortFilterButtonRenderer"];
     let selected = title(menu);
     if selected.is_null() {
         return Err(Error::Format("charts.country"));
@@ -356,13 +391,20 @@ fn charts(response: &Value, country: &str) -> Result<Charts> {
     };
     let mut playlists = Vec::new();
     for row in rows {
-        let items = list(&row["musicCarouselShelfRenderer"]["contents"]);
-        let Some(first) = items.first() else { continue };
-        if browse_id(title(&first[TILE]))
-            .as_str()
-            .is_some_and(|s| s.starts_with("VL"))
-        {
-            playlists.push(items);
+        let shelf = &row["musicCarouselShelfRenderer"];
+        let items = list(&shelf["contents"]);
+        let Some(first) = items
+            .iter()
+            .find(|item| item.get(TILE).is_some() || item.get(ROW).is_some())
+        else {
+            continue;
+        };
+        if tile_browse_id(&first[TILE]).is_some_and(|s| s.starts_with("VL")) {
+            if let Some(group) = chart_group(shelf, &mut result) {
+                group.extend(chart_playlists(items)?);
+            } else {
+                playlists.push(items);
+            }
         } else if first.get(ROW).is_some() && result.artists.is_empty() {
             result.artists = items
                 .iter()
@@ -372,23 +414,23 @@ fn charts(response: &Value, country: &str) -> Result<Charts> {
         }
     }
     // Some regions have an extra category, and daily + weekly replace videos for premium sessions.
+    // Older and untranslated shelves may only expose their regional order.
     let extra = match country {
-        "US" => Some(&mut result.genres),
-        "IN" => Some(&mut result.languages),
+        "US" if result.genres.is_empty() => Some(&mut result.genres),
+        "IN" if result.languages.is_empty() => Some(&mut result.languages),
         _ => None,
     };
-    let mut groups = if playlists.len() > 1 + usize::from(extra.is_some()) {
+    let mut groups = if !result.daily.is_empty()
+        || !result.weekly.is_empty()
+        || playlists.len() > 1 + usize::from(extra.is_some())
+    {
         vec![&mut result.daily, &mut result.weekly]
     } else {
         vec![&mut result.videos]
     };
     groups.extend(extra);
-    for (group, rows) in groups.into_iter().zip(playlists) {
-        *group = rows
-            .iter()
-            .filter_map(|r| r.get(TILE))
-            .map(|v| parse(playlist(v, true)?, "chart.playlist"))
-            .collect::<Result<_>>()?;
+    for (group, rows) in groups.into_iter().filter(|g| g.is_empty()).zip(playlists) {
+        *group = chart_playlists(rows)?;
     }
     Ok(result)
 }

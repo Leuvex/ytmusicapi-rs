@@ -113,3 +113,29 @@ fn browser_refuses_terminal_input_before_reading_a_session() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("pipe headers to stdin"));
     assert!(!dir.path().join("browser.json").exists());
 }
+
+#[test]
+fn browser_uses_default_name_and_rejects_oversized_input_before_replacing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("browser.json");
+    let run = |size| {
+        let mut input = b"Cookie: __Secure-3PAPISID=test\nX-Goog-AuthUser: 0\n".to_vec();
+        input.resize(size, b' ');
+        let mut child = Command::new(CLI)
+            .current_dir(dir.path())
+            .arg("browser")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(run(1024 * 1024).status.success());
+    assert!(Session::from_file(&path, None).is_ok());
+    std::fs::write(&path, "unchanged").unwrap();
+    let rejected = run(1024 * 1024 + 1);
+    assert!(!rejected.status.success());
+    assert!(!String::from_utf8_lossy(&rejected.stderr).contains("Cookie"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "unchanged");
+}

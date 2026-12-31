@@ -293,3 +293,33 @@ async fn reliability_invalid_session_and_paths_stay_out_of_errors() {
         !display.contains("private-filename") && !display.contains(dir.path().to_str().unwrap())
     );
 }
+
+#[tokio::test]
+async fn split_browser_cookies_survive_http2_pseudo_headers() {
+    let session = setup(":authority\nmusic.youtube.com\n:method: POST\nCookie: __Secure-3PAPISID=test\n:scheme:\nhttps\ncookie\nother=value\nX-Goog-AuthUser: 0\nX-Goog-Visitor-Id: guest").unwrap();
+    let (addr, check) = watch_connections();
+    let headers = client(addr, "ru", Some(session), None)
+        .headers()
+        .await
+        .unwrap();
+    assert!(headers[COOKIE].is_sensitive());
+    assert!(headers[COOKIE] == "__Secure-3PAPISID=test; other=value");
+    check();
+}
+
+#[tokio::test]
+async fn oauth_limits_the_received_body() {
+    let mut data = r#"{"error":"invalid_client"}"#.to_owned();
+    data.push_str(&" ".repeat(1024 * 1024 - data.len()));
+    let (addr, server) = serve(&[&data, &format!("{data} ")], "ru", None).await;
+    let oauth = credentials(addr);
+    assert!(matches!(
+        oauth.get_code().await,
+        Err(Error::OAuth("invalid_client"))
+    ));
+    assert!(matches!(
+        oauth.get_code().await,
+        Err(Error::OAuth("response too large"))
+    ));
+    server.await.unwrap();
+}

@@ -16,8 +16,12 @@ pub(crate) struct Site {
 }
 
 fn setting(html: &str, key: &str) -> Option<String> {
-    let value = html.split_once(key)?.1.trim_start().strip_prefix(':')?;
-    String::deserialize(&mut serde_json::Deserializer::from_str(value)).ok()
+    html.match_indices(key).find_map(|(i, _)| {
+        let value = html[i + key.len()..].trim_start().strip_prefix(':')?;
+        String::deserialize(&mut serde_json::Deserializer::from_str(value))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    })
 }
 
 #[derive(Serialize)]
@@ -25,6 +29,33 @@ struct Request<'a> {
     context: &'a Value,
     #[serde(flatten)]
     body: &'a Value,
+}
+
+const RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
+
+pub(crate) async fn read_body(
+    mut response: reqwest::Response,
+    limit: usize,
+    too_large: Error,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn read_text(request: reqwest::RequestBuilder) -> Result<String> {
+    let bytes = read_body(
+        send(request).await?,
+        RESPONSE_LIMIT,
+        Error::Format("response too large"),
+    )
+    .await?;
+    String::from_utf8(bytes).map_err(|_| Error::Format("response encoding"))
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
@@ -69,12 +100,12 @@ impl YTMusic {
     pub(crate) async fn site(&self) -> Result<&Site> {
         self.site
             .get_or_try_init(|| async {
-                let html = send(self.http.get(MUSIC_ORIGIN).header("Cookie", GUEST_COOKIE))
-                    .await?
-                    .text()
-                    .await?;
+                let html =
+                    read_text(self.http.get(MUSIC_ORIGIN).header("Cookie", GUEST_COOKIE)).await?;
                 Ok(Site {
-                    visitor: setting(&html, "\"VISITOR_DATA\"").unwrap_or_default(),
+                    visitor: setting(&html, "\"VISITOR_DATA\"")
+                        .filter(|s| s.bytes().all(|b| b.is_ascii_graphic()))
+                        .ok_or(Error::Format("site.visitor"))?,
                     api_key: setting(&html, "\"INNERTUBE_API_KEY\""),
                     script: setting(&html, "\"jsUrl\""),
                 })
@@ -91,7 +122,7 @@ impl YTMusic {
         {
             return Err(Error::Invalid("player URL"));
         }
-        Ok(send(self.http.get(url)).await?.text().await?)
+        read_text(self.http.get(url)).await
     }
 
     pub(crate) async fn playlist_html(&self, id: &str) -> Result<String> {
@@ -99,7 +130,7 @@ impl YTMusic {
             .http
             .get(format!("{MUSIC_ORIGIN}/playlist"))
             .query(&[("list", id)]);
-        Ok(send(request).await?.text().await?)
+        read_text(request).await
     }
 
     pub(crate) async fn post(
@@ -202,7 +233,12 @@ impl YTMusic {
             }
             result => result?,
         };
-        let bytes = response.bytes().await?;
+        let bytes = read_body(
+            response,
+            RESPONSE_LIMIT,
+            Error::Format("response too large"),
+        )
+        .await?;
         let data = crate::decode::decode(&bytes, mode)?;
         if authenticated {
             crate::auth::check_login(&data)?;
@@ -305,7 +341,7 @@ impl YTMusic {
         .await
         .map_err(upload_error)?;
         let id = cover_upload_id(start.headers(), &url).ok_or(Error::Format("cover upload ID"))?;
-        let mut upload = send(
+        let upload = send(
             request()
                 .query(&[("upload_id", id.as_str()), ("upload_protocol", "resumable")])
                 .header("x-goog-upload-command", "upload, finalize")
@@ -315,14 +351,7 @@ impl YTMusic {
         .await
         .map_err(upload_error)?;
         // The response can be JSON served with a text/html content type.
-        let mut bytes = Vec::new();
-        while let Some(chunk) = upload.chunk().await? {
-            // Local memory bound for the upload acknowledgement, independent of the image limit.
-            if bytes.len() + chunk.len() > 1024 * 1024 {
-                return Err(Error::Format("cover upload response"));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read_body(upload, 1024 * 1024, Error::Format("cover upload response")).await?;
         let data: Value = serde_json::from_slice(&bytes)?;
         crate::auth::check_login(&data)?;
         if data.get("error").is_some() {

@@ -99,14 +99,15 @@ impl YTMusic {
         let subtitle = &h["subtitle"]["runs"];
         let buttons = &h["menu"]["menuRenderer"]["topLevelButtons"];
         let mut out = json!({"title":name,"type":subtitle[0]["text"], "thumbnails":h["thumbnail"]["croppedSquareThumbnailRenderer"]["thumbnail"]["thumbnails"],
-            "isExplicit":explicit(&h["subtitleBadges"]),"audioPlaylistId":playlist_id(&buttons[0]["buttonRenderer"]["navigationEndpoint"])});
+            "isExplicit":explicit(&h["subtitleBadges"]),"audioPlaylistId":list(buttons).iter().find_map(|b| playlist_id(&b["buttonRenderer"]["navigationEndpoint"]))});
         if let Some(desc) = h.get("description") {
             out["description"] = text(desc).into();
         }
         album_summary(&mut out, h);
-        if let Some(action) = buttons[1]["buttonRenderer"].get("defaultServiceEndpoint") {
-            out["likeStatus"] = rating_before_toggle(action).into();
-        }
+        out["likeStatus"] = list(buttons)
+            .iter()
+            .find_map(|b| rating_before_toggle(&b["buttonRenderer"]["defaultServiceEndpoint"]))
+            .into();
         let tracks = uploaded_tracks(contents(
             &section_list(&data)?["contents"][0]["musicShelfRenderer"],
         )?)?;
@@ -175,11 +176,7 @@ impl YTMusic {
         ) {
             return Err(Error::Invalid("file type"));
         }
-        if !tokio::fs::metadata(path).await?.is_file() {
-            return Err(Error::Invalid("regular file required"));
-        }
-        let file = File::open(path).await?;
-        let size = file.metadata().await?.len();
+        let (file, size) = open_upload(path).await?;
         if size >= MAX_BYTES {
             return Err(Error::Invalid("file must be smaller than 300 MiB"));
         }
@@ -196,6 +193,19 @@ impl YTMusic {
     }
 }
 
+pub(super) async fn open_upload(path: &Path) -> Result<(File, u64)> {
+    // Reject FIFOs before opening, then validate the actual descriptor too.
+    if !tokio::fs::metadata(path).await?.is_file() {
+        return Err(Error::Invalid("regular file required"));
+    }
+    let file = File::open(path).await?;
+    let metadata = file.metadata().await?;
+    if !metadata.is_file() {
+        return Err(Error::Invalid("regular file required"));
+    }
+    Ok((file, metadata.len()))
+}
+
 pub(super) fn uploaded_tracks(rows: &[Value]) -> Result<Vec<Track>> {
     rows.iter()
         .filter_map(|r| r.get(ROW))
@@ -205,15 +215,17 @@ pub(super) fn uploaded_tracks(rows: &[Value]) -> Result<Vec<Track>> {
 }
 
 fn uploaded_track(v: &Value) -> Result<Track> {
-    let action = menu(v).last().ok_or(Error::Format("upload.menu"))?;
-    let dialog = &action["menuNavigationItemRenderer"]["navigationEndpoint"]["confirmDialogEndpoint"]
-        ["content"]["confirmDialogRenderer"];
-    let entity = dialog["confirmButton"]["buttonRenderer"]["command"]["musicDeletePrivatelyOwnedEntityCommand"]["entityId"]
-        .as_str().ok_or(Error::Format("upload.entityId"))?;
+    let entity = menu(v).iter().find_map(|action| {
+        let dialog = &action["menuNavigationItemRenderer"]["navigationEndpoint"]["confirmDialogEndpoint"]
+            ["content"]["confirmDialogRenderer"];
+        dialog["confirmButton"]["buttonRenderer"]["command"]["musicDeletePrivatelyOwnedEntityCommand"]["entityId"].as_str()
+    }).ok_or(Error::Format("upload.entityId"))?;
     let id = queue_id(v).ok_or(Error::Format("upload.videoId"))?;
     let duration_text = &v["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"];
     let length = duration_text["runs"][0]["text"].as_str();
-    let like = &v["menu"]["menuRenderer"]["topLevelButtons"][0]["likeButtonRenderer"]["likeStatus"];
+    let like = list(&v["menu"]["menuRenderer"]["topLevelButtons"])
+        .iter()
+        .find_map(|b| string(&b["likeButtonRenderer"]["likeStatus"]));
     Ok(Track {
         entity_id: Some(entity.to_owned()),
         video_id: Some(id.to_owned()),
@@ -222,7 +234,7 @@ fn uploaded_track(v: &Value) -> Result<Track> {
         duration_seconds: length.and_then(duration),
         artists: list(column(v, 1)).iter().step_by(2).map(credit).collect(),
         album: column(v, 2).get(0).map(credit),
-        like_status: string(like),
+        like_status: like,
         thumbnails: images(thumbnails(v)),
         ..Default::default()
     })

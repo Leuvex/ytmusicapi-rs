@@ -30,9 +30,12 @@ impl YTMusic {
             return Err(Error::Invalid("credits ID must start with MPTC"));
         }
         let response = self.browse(id).await?;
-        let popup = &response["onResponseReceivedActions"][0]["openPopupAction"]["popup"];
-        let sections = popup["dismissableDialogRenderer"]["sections"]
-            .as_array()
+        let sections = list(&response["onResponseReceivedActions"])
+            .iter()
+            .find_map(|action| {
+                action["openPopupAction"]["popup"]["dismissableDialogRenderer"]["sections"]
+                    .as_array()
+            })
             .ok_or(Error::Format("credits.sections"))?;
         let mut credits = json!({});
         let mut others = Vec::new();
@@ -154,7 +157,8 @@ impl YTMusic {
     }
 
     /// Loads lyrics by their queue ID. Timed lines use milliseconds. Returns `Ok(None)` if
-    /// unavailable. Timed requests using a browser session omit account credentials.
+    /// unavailable. Plain lyrics include the source when provided in the footer.
+    /// Timed requests using a browser session omit account credentials.
     pub async fn get_lyrics(&self, id: &str, timestamps: bool) -> Result<Option<Lyrics>> {
         check_id(id, "empty lyrics ID")?;
         let data = if timestamps {
@@ -199,7 +203,7 @@ impl YTMusic {
         let shelf = &data["contents"]["sectionListRenderer"]["contents"][0]["musicDescriptionShelfRenderer"];
         Ok(text(&shelf["description"]).map(|lyrics| Lyrics::Plain {
             text: lyrics,
-            source: text(shelf),
+            source: text(&shelf["footer"]),
         }))
     }
 }

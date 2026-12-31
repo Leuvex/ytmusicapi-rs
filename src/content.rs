@@ -116,8 +116,9 @@ pub(crate) fn thumbnails(v: &Value) -> &Value {
 }
 
 pub(crate) fn explicit(badges: &Value) -> bool {
-    !badges[0]["musicInlineBadgeRenderer"]["accessibilityData"]["accessibilityData"]["label"]
-        .is_null()
+    list(badges).iter().any(|badge| {
+        badge["musicInlineBadgeRenderer"]["icon"]["iconType"] == "MUSIC_EXPLICIT_BADGE"
+    })
 }
 
 pub(crate) fn play(v: &Value) -> &Value {
@@ -148,8 +149,13 @@ pub(crate) fn menu(v: &Value) -> &[Value] {
 }
 
 pub(crate) fn menu_playlist_id(v: &Value) -> &Value {
-    let entry = &v["menu"]["menuRenderer"]["items"][0]["menuNavigationItemRenderer"];
-    &entry["navigationEndpoint"]["watchPlaylistEndpoint"]["playlistId"]
+    menu(v)
+        .iter()
+        .find_map(|item| {
+            item["menuNavigationItemRenderer"]["navigationEndpoint"]["watchPlaylistEndpoint"]
+                .get("playlistId")
+        })
+        .unwrap_or(&Value::Null)
 }
 
 pub(crate) fn queue_id(v: &Value) -> Option<&str> {
@@ -159,36 +165,76 @@ pub(crate) fn queue_id(v: &Value) -> Option<&str> {
     })
 }
 
-pub(crate) fn first_word(text: &Value) -> Option<&str> {
-    text.as_str()?.split(' ').next()
+fn display_count(label: &str) -> Option<&str> {
+    let text = &label[label.find(char::is_numeric)?..];
+    if text.contains(':') {
+        return None;
+    }
+    let mut end = text.find(char::is_whitespace).unwrap_or(text.len());
+    while let Some(word) = text[end..].split_whitespace().next() {
+        if !word.chars().all(char::is_numeric)
+            && !matches!(
+                word.trim_end_matches('.').to_lowercase().as_str(),
+                "тыс"
+                    | "млн"
+                    | "млрд"
+                    | "k"
+                    | "m"
+                    | "b"
+                    | "mil"
+                    | "mio"
+                    | "mrd"
+                    | "万"
+                    | "億"
+                    | "만"
+                    | "억"
+            )
+        {
+            break;
+        }
+        end = text.len() - text[end..].trim_start().len() + word.len();
+    }
+    Some(&text[..end])
+}
+
+pub(crate) fn count_label(value: &Value) -> Option<&str> {
+    display_count(value.as_str()?)
 }
 
 pub(crate) fn views(text: &str) -> Option<&str> {
-    let mut count = text;
-    if !text.chars().any(|c| c.is_ascii_alphabetic()) {
-        for (i, c) in text.char_indices() {
-            if c.is_numeric() {
-                break;
-            }
-            if c.is_whitespace()
-                || matches!(c, ':'|'：'|'\u{200e}'..='\u{200f}'|'\u{202a}'..='\u{202e}')
-            {
-                count = &text[i + c.len_utf8()..];
-                break;
-            }
-        }
-    }
-    if !count.starts_with(char::is_numeric)
-        || (count == text && count.is_ascii() && !count.contains(' '))
-    {
-        return None;
-    }
-    let head = count.split(' ').next()?;
-    Some(
-        head.match_indices('\u{a0}')
-            .nth(1)
-            .map_or(head, |(i, _)| &head[..i]),
-    )
+    let count = display_count(text)?;
+    // Unlinked artist names can also contain numbers, including "50 Cent" and "Maroon 5".
+    let label = text.to_lowercase();
+    [
+        "view",
+        "plays",
+        "просмотр",
+        "прослуш",
+        "zhlédnutí",
+        "aufruf",
+        "vistas",
+        "visuali",
+        "reprodu",
+        "vue",
+        "بار",
+        "مشاهد",
+        "مرات",
+        "دیکھ",
+        "बार",
+        "व्यू",
+        "回視聴",
+        "再生",
+        "조회",
+        "회",
+        "weergaven",
+        "görüntülen",
+        "次",
+        "观看",
+        "觀看",
+    ]
+    .iter()
+    .any(|word| label.contains(word))
+    .then_some(count)
 }
 
 fn is_album(run: &Value) -> bool {
@@ -208,11 +254,10 @@ pub(crate) fn year(label: &str) -> Option<&str> {
 }
 
 pub(crate) fn duration(text: &str) -> Option<u64> {
-    if !text.contains(':') || !text.split(':').all(digits) {
+    if !matches!(text.split(':').count(), 2 | 3) || !text.split(':').all(digits) {
         return None;
     }
     text.rsplit(':')
-        .take(3)
         .zip([1, 60, 3600])
         .try_fold(0u64, |sum, (n, k)| {
             sum.checked_add(n.parse::<u64>().ok()?.checked_mul(k)?)
@@ -221,6 +266,10 @@ pub(crate) fn duration(text: &str) -> Option<u64> {
 
 // Runs alternate between data and separators. An unlinked leading label can be a media type.
 pub(crate) fn song_runs(out: &mut Track, runs: &[Value], skip_type: bool) {
+    metadata_runs(out, runs, skip_type, true);
+}
+
+pub(crate) fn metadata_runs(out: &mut Track, runs: &[Value], skip_type: bool, song: bool) {
     for (i, run) in runs.iter().enumerate().step_by(2) {
         let Some(text) = run["text"].as_str() else {
             continue;
@@ -235,6 +284,11 @@ pub(crate) fn song_runs(out: &mut Track, runs: &[Value], skip_type: bool) {
                 out.duration_seconds = Some(seconds);
                 continue;
             }
+            // An unlinked first artist can have a four-digit name.
+            if song && out.artists.is_empty() && text.len() == 4 && digits(text) {
+                out.artists.push(credit(run));
+                continue;
+            }
             if let Some(y) = year(text) {
                 out.year = Some(y.into());
                 continue;
@@ -247,6 +301,7 @@ pub(crate) fn song_runs(out: &mut Track, runs: &[Value], skip_type: bool) {
                 && skip_type
                 && runs.len() > 2
                 && runs[1]["text"] == " • "
+                && !text.contains(char::is_numeric)
                 && !is_album(&runs[2])
             {
                 continue;
@@ -258,7 +313,7 @@ pub(crate) fn song_runs(out: &mut Track, runs: &[Value], skip_type: bool) {
 
 pub(crate) fn album_runs(album: &mut Album, runs: &[Value], skip_type: bool) {
     let mut meta = Track::default();
-    song_runs(&mut meta, runs, skip_type);
+    metadata_runs(&mut meta, runs, skip_type, false);
     album.artists.extend(meta.artists);
     if meta.year.is_some() {
         album.year = meta.year;
@@ -349,7 +404,7 @@ pub(crate) fn video(v: &Value) -> Value {
     let watch = &v["navigationEndpoint"]["watchEndpoint"];
     json!({"title":title(v)["text"],"artists":artists,"playlistId":watch["playlistId"],
         "videoId":watch["videoId"].as_str().or_else(|| queue_id(v)),
-        "thumbnails":thumbnails(v),"views":runs.last().and_then(|r|first_word(&r["text"]))})
+        "thumbnails":thumbnails(v),"views":runs.iter().skip_while(|r| r["text"] != " • ").skip(1).find_map(|r| views(r["text"].as_str()?))})
 }
 
 pub(crate) fn tile_browse_id(tile: &Value) -> Option<&str> {
@@ -716,7 +771,7 @@ pub(crate) fn channel_sections(
 
 fn artist_card(v: &Value) -> Value {
     json!({"title":title(v)["text"],"browseId":tile_browse_id(v),
-        "subscribers":first_word(&v["subtitle"]["runs"][0]["text"]),"thumbnails":thumbnails(v)})
+        "subscribers":count_label(&v["subtitle"]["runs"][0]["text"]),"thumbnails":thumbnails(v)})
 }
 
 pub(crate) fn podcast_card(v: &Value) -> Value {

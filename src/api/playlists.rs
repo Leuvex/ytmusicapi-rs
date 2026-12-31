@@ -116,7 +116,7 @@ impl YTMusic {
             .find_map(|r| r.get("musicPlaylistShelfRenderer"))
             .ok_or(Error::Format("playlist.shelf"))?;
         let first =
-            &columns["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0];
+            &crate::page::tab_content(&columns["tabs"], 0)["sectionListRenderer"]["contents"][0];
         let audio = id.starts_with("OLA") && first.is_null();
         let mut result = if audio {
             Playlist {
@@ -254,11 +254,12 @@ fn header(first: &Value) -> Result<Playlist> {
     }
     let skip = if owned { 4 } else { 2 };
     let mut meta = Track::default();
-    song_runs(
+    metadata_runs(
         &mut meta,
         list(&header["subtitle"]["runs"])
             .get(skip..)
             .unwrap_or_default(),
+        false,
         false,
     );
     let mut playlist: Playlist = parse(result, "playlist.header")?;
@@ -487,11 +488,7 @@ fn check_cover_id(id: &str) -> Result<()> {
 async fn cover_bytes(path: &Path) -> Result<Vec<u8>> {
     // Local safety limit. The service can impose a smaller limit.
     const MAX: u64 = 16 * 1024 * 1024;
-    if !tokio::fs::metadata(path).await?.is_file() {
-        return Err(Error::Invalid("regular file required"));
-    }
-    let mut file = tokio::fs::File::open(path).await?;
-    let size = file.metadata().await?.len();
+    let (mut file, size) = super::uploads::open_upload(path).await?;
     if !(1..=MAX).contains(&size) {
         return Err(Error::Invalid("cover size"));
     }

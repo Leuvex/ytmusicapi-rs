@@ -8,7 +8,7 @@
 use crate::{
     Error, Result, YTMusic,
     content::*,
-    page::{contents, section_list},
+    page::{Page, contents, section_list},
 };
 use crate::{Playlist, Profile, Track, cards::parse};
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ impl YTMusic {
         parse(out, "user")
     }
 
-    /// Lists a profile's public playlists. Use the ID and parameters from its playlist section.
+    /// Loads all pages of a profile's public playlists. Use the ID and parameters from its playlist section.
     pub async fn get_user_playlists(
         &self,
         channel_id: &str,
@@ -35,7 +35,7 @@ impl YTMusic {
             .await
     }
 
-    /// Lists a profile's public videos. Use the ID and parameters from its video section.
+    /// Loads all pages of a profile's public videos. Use the ID and parameters from its video section.
     pub async fn get_user_videos(&self, channel_id: &str, params: &str) -> Result<Vec<Track>> {
         self.user_grid(channel_id, params, TILE, |v| Ok(video(v)))
             .await
@@ -49,16 +49,26 @@ impl YTMusic {
         parse: fn(&Value) -> Result<Value>,
     ) -> Result<Vec<T>> {
         check_id(id, "channel ID")?;
-        let response = self
-            .post("browse", &json!({"browseId":id,"params":params}), None)
-            .await?;
-        let items = &section_list(&response)?["contents"][0]["gridRenderer"]["items"];
-        items
-            .as_array()
-            .ok_or(Error::Format("profile.grid.items"))?
+        let body = json!({"browseId":id,"params":params});
+        let response = self.post("browse", &body, None).await?;
+        let grid = contents(section_list(&response)?)?
             .iter()
-            .filter_map(|item| item.get(key))
-            .map(|item| crate::cards::parse(parse(item)?, "profile.item"))
-            .collect()
+            .find_map(|r| r.get("gridRenderer"))
+            .ok_or(Error::Format("profile.grid"))?;
+        let rows = grid["items"]
+            .as_array()
+            .ok_or(Error::Format("profile.grid.items"))?;
+        let read = |rows: &[Value]| {
+            rows.iter()
+                .filter_map(|item| item.get(key))
+                .map(|item| crate::cards::parse(parse(item)?, "profile.item"))
+                .collect::<Result<Vec<T>>>()
+        };
+        let mut items = read(rows)?;
+        let (kind, token) = Page::Grid.with_inline_token(grid, rows);
+        drop(response);
+        self.extend(kind, &body, token, &mut items, usize::MAX, read)
+            .await?;
+        Ok(items)
     }
 }
