@@ -17,15 +17,14 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+// Browse IDs used by the corresponding WEB_REMIX navigation endpoints.
 const MIXES: &str = "FEmusic_mixed_for_you";
 const NEW_ALBUMS: &str = "FEmusic_new_releases_albums";
 const NEW_VIDEOS: &str = "FEmusic_new_releases_videos";
 
 impl YTMusic {
-    /// Показывает жанры и настроения, сгруппированные по заголовкам.
-    ///
-    /// У каждой кнопки есть `title` для показа и `params` для запроса подборок. Заголовки
-    /// групп зависят от языка клиента.
+    /// Lists mood and genre buttons under their localized headings. Keep each button's `params`
+    /// for the next request.
     pub async fn get_mood_categories(&self) -> Result<BTreeMap<String, Vec<Mood>>> {
         let response = self.browse("FEmusic_moods_and_genres").await?;
         let mut result = BTreeMap::new();
@@ -39,20 +38,14 @@ impl YTMusic {
         Ok(result)
     }
 
-    /// Открывает раздел жанра или настроения со всеми подборками.
-    ///
-    /// Скопируй `params` из нужной кнопки в `get_mood_categories`. В ответе сохраняются
-    /// заголовки разделов и порядок карточек.
+    /// Loads sections for a mood or genre using the parameters from [`Self::get_mood_categories`].
     pub async fn get_moods_genres(&self, params: &str) -> Result<Vec<Section>> {
         let body = json!({"browseId":"FEmusic_moods_and_genres_category","params":params});
         let response = self.post("browse", &body, None).await?;
         mixed(contents(section_list(&response)?)?)
     }
 
-    /// Собирает плейлисты одного жанра или настроения в общий список.
-    ///
-    /// Принимает те же `params`, что и `get_moods_genres`. У каждой карточки есть строка
-    /// `playlist_id`, которую можно передать в `get_playlist`.
+    /// Collects just the playlists from a mood or genre page, preserving display order.
     pub async fn get_mood_playlists(&self, params: &str) -> Result<Vec<Playlist>> {
         let mut playlists = Vec::new();
         for row in self.get_moods_genres(params).await? {
@@ -66,37 +59,25 @@ impl YTMusic {
         Ok(playlists)
     }
 
-    /// Загружает обзор новинок и популярных записей.
-    ///
-    /// Сервис может прислать `new_releases`, `new_videos`, `moods_and_genres`, `top_songs` и
-    /// другие разделы. Перед выводом проверь, какие списки заполнены.
+    /// Loads the sections currently available on the Explore page.
     pub async fn get_explore(&self) -> Result<Explore> {
         let body = json!({"browseId":"FEmusic_explore"});
         explore(&self.browse_page(&body, crate::decode::Read::Card).await?)
     }
 
-    /// Загружает персональные миксы в порядке сервиса. Нужна сессия.
-    ///
-    /// `Some(0)` оставляет первую страницу, `None` загружает все доступные миксы.
-    /// Последняя страница приходит целиком. Передай `playlist_id` в [`Self::get_playlist`].
-    /// Если сервис еще не подобрал музыку, список пуст.
+    /// Loads personalized mixes for the signed-in account. Use [`Self::get_playlist`] to fetch
+    /// their tracks.
     pub async fn get_personal_mixes(&self, limit: Option<usize>) -> Result<Vec<Playlist>> {
         self.require_auth()?;
         self.grid_items(MIXES, limit, personal_mix).await
     }
 
-    /// Загружает новые альбомы напрямую, независимо от разделов [`Self::get_explore`].
-    ///
-    /// `Some(0)` оставляет первую страницу, `None` загружает все доступные страницы.
-    /// Последняя страница приходит целиком. Передай `browse_id` альбома в [`Self::get_album`].
+    /// Loads new album cards in page order. Pass `None` to follow all continuations.
     pub async fn get_new_albums(&self, limit: Option<usize>) -> Result<Vec<Album>> {
         self.grid_items(NEW_ALBUMS, limit, new_album).await
     }
 
-    /// Загружает новые клипы для региона клиента. Выпуски подкастов пропускаются.
-    ///
-    /// `Some(0)` оставляет первую страницу, `None` загружает все доступные страницы.
-    /// Для очереди проверь `is_available` и возьми `video_id`. Длительность может отсутствовать.
+    /// Loads new video cards in page order. Pass `None` to follow all continuations.
     pub async fn get_new_videos(&self, limit: Option<usize>) -> Result<Vec<Track>> {
         self.grid_items(NEW_VIDEOS, limit, new_video).await
     }
@@ -142,10 +123,8 @@ impl YTMusic {
         crate::cards::rows(items, "grid.item")
     }
 
-    /// Показывает чарты выбранной страны.
-    ///
-    /// Передай `US` для США или `ZZ` для мирового чарта. Пустая строка оставляет выбор
-    /// сервису. Доступные страны смотри в `countries.options`. Набор чартов зависит от страны.
+    /// Loads regional charts. Use a country code or `ZZ` for global charts. Available sections
+    /// depend on the region.
     pub async fn get_charts(&self, country: &str) -> Result<Charts> {
         let mut body = json!({"browseId":"FEmusic_charts"});
         if !country.is_empty() {

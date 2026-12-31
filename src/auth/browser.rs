@@ -56,10 +56,9 @@ pub(super) fn authorization(headers: &HeaderMap, origin: &str) -> Result<HeaderV
     secret(&value)
 }
 
-/// Создает браузерную сессию из текста заголовков.
-///
-/// Подходят строки `Имя: значение` или пары строк с именем и значением. Нужны `Cookie` с
-/// `__Secure-3PAPISID` и `X-Goog-AuthUser`. Файл появится только после `save`.
+/// Parses browser headers as `Name: value` lines or alternating names and values. Supply a
+/// `Cookie` containing `__Secure-3PAPISID` and `X-Goog-AuthUser`. Only [`Session::save`] writes a
+/// file.
 pub fn setup(raw: &str) -> Result<Session> {
     let mut headers = HeaderMap::new();
     let mut pending = None;

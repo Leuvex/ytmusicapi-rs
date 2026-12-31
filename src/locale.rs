@@ -7,6 +7,7 @@
 
 use crate::{AlbumKind, Error, Result};
 
+// Supported WEB_REMIX country selectors for context.client.gl.
 pub(crate) const REGIONS: &[&str] = &[
     "AE", "AR", "AT", "AU", "AZ", "BA", "BD", "BE", "BG", "BH", "BO", "BR", "BY", "CA", "CH", "CL",
     "CO", "CR", "CY", "CZ", "DE", "DK", "DO", "DZ", "EC", "EE", "EG", "ES", "FI", "FR", "GB", "GE",
@@ -98,6 +99,7 @@ impl Labels {
 
     // ytmusicapi 1.12.5 gettext catalogs, in the order of KINDS and CHANNELS above.
     #[rustfmt::skip]
+    // Localized card, credit and shelf labels from WEB_REMIX responses.
     const ALL: &'static [(&'static str, Labels)] = &[
         ("ar", Labels {
             credits: ["أداء","تأليف","إنتاج","الجهة التي قدّمت البيانات الوصفية للمحتوى الموسيقي"],

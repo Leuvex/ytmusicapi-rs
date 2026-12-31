@@ -14,10 +14,8 @@ use crate::{
 use serde_json::{Value, json};
 
 impl YTMusic {
-    /// Показывает, какой аккаунт использует текущая сессия.
-    ///
-    /// Проверь `account_name` и `channel_handle` перед изменениями. В `account_photo_url`
-    /// находится ссылка на аватар. Для вызова нужно войти.
+    /// Reads the active account's name, photo and optional channel handle. Use this to verify a
+    /// session.
     pub async fn get_account_info(&self) -> Result<AccountInfo> {
         self.require_auth()?;
         let response = self.post("account/account_menu", &json!({}), None).await?;
@@ -36,12 +34,8 @@ impl YTMusic {
         })
     }
 
-    /// Читает список профилей через переключатель на `www.youtube.com`. Нужна сессия.
-    ///
-    /// `is_selected` отмечает активный профиль сервиса. Поле `user` канала бренда
-    /// можно передать в [`crate::ClientOptions::user`] нового клиента с той же сессией.
-    /// У основного профиля и при отсутствии ID поле `user` равно `None`.
-    /// Вызов не переключает аккаунт.
+    /// Lists available profiles without switching accounts. Use the returned profile selector in a
+    /// separate client.
     pub async fn get_accounts(&self) -> Result<Vec<Account>> {
         let body = json!({
             "requestType":"ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER",
@@ -58,10 +52,7 @@ impl YTMusic {
         Ok(profiles)
     }
 
-    /// Показывает исполнителей, которых сервис предлагает выбрать для рекомендаций.
-    ///
-    /// Имена исполнителей доступны через `profile.artists`. Передай выбранные имена и этот же объект в
-    /// `set_tasteprofile`. Список предложений может меняться.
+    /// Loads the artist choices and form values needed to edit music preferences.
     pub async fn get_tasteprofile(&self) -> Result<TasteProfile> {
         self.require_auth()?;
         let data = self.browse("FEmusic_tastebuilder").await?;
@@ -83,11 +74,8 @@ impl YTMusic {
         Ok(out)
     }
 
-    /// Отправляет выбранных исполнителей для настройки рекомендаций.
-    ///
-    /// Имена должны совпадать с полями `name` из `get_tasteprofile`. Если передать `None` вместо
-    /// профиля, клиент запросит предложения заново. Изменение может повлиять на будущие
-    /// рекомендации.
+    /// Submits artist preferences using names from the supplied profile. With `None`, fetches the
+    /// profile first. Unknown artists are rejected.
     pub async fn set_tasteprofile(
         &self,
         artists: &[&str],

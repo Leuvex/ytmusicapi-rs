@@ -19,13 +19,14 @@ use std::{collections::HashSet, path::Path};
 use tokio::io::AsyncReadExt;
 
 #[derive(Clone, Copy, Debug)]
-/// Сколько страниц и дополнительных подборок запросить в `YTMusic::get_playlist`.
+/// Page limits and optional recommendations for [`YTMusic::get_playlist`].
 pub struct PlaylistOptions {
-    /// Сколько треков загрузить после первой страницы. По умолчанию `Some(100)`.
+    /// Additional tracks after the first page. Defaults to `Some(100)`. Use `Some(0)` for just the
+    /// first page or `None` for all pages.
     pub limit: Option<usize>,
-    /// Запросить похожие плейлисты. По умолчанию `false`.
+    /// Request related playlists. Defaults to `false`.
     pub related: bool,
-    /// Сколько треков предложить для добавления в свой плейлист. По умолчанию `0`.
+    /// Number of suggestions for a playlist you own. Defaults to `0`.
     pub suggestions_limit: usize,
 }
 
@@ -40,11 +41,8 @@ impl Default for PlaylistOptions {
 }
 
 impl YTMusic {
-    /// Показывает варианты из меню добавления песни за один запрос. Нужна сессия.
-    ///
-    /// Передай `video_id` из поиска. Если сервис не сообщил, есть ли трек в плейлисте
-    /// или можно ли его менять, `contains_video` или `is_editable` будет `None`.
-    /// Для добавления отдельно вызови [`Self::add_playlist_items`].
+    /// Lists destinations offered for a video without adding it. Missing membership and edit
+    /// permissions remain `None`. Use [`Self::add_playlist_items`] to add it.
     pub async fn get_playlist_choices(&self, video_id: &str) -> Result<Vec<PlaylistChoice>> {
         self.require_auth()?;
         if !valid_id(video_id) {
@@ -83,11 +81,8 @@ impl YTMusic {
             .collect())
     }
 
-    /// Загружает плейлист по `playlist_id` с префиксом `VL` или без него.
-    ///
-    /// Первая страница всегда входит в `tracks`. `limit` применяется к следующим страницам.
-    /// `Some(0)` оставляет первую, `None` запрашивает все. Сохрани `set_video_id` у каждого
-    /// вхождения, если планируешь редактировать список.
+    /// Loads a playlist in order, including repeated tracks. The first page does not count against
+    /// `limit`. Keep each occurrence's `set_video_id` to edit it later.
     pub async fn get_playlist(&self, id: &str, options: PlaylistOptions) -> Result<Playlist> {
         let (mut header, tracks) = self.playlist_pages(id, options).await?;
         header.duration_seconds = Some(total_duration(&tracks.items));
@@ -95,9 +90,8 @@ impl YTMusic {
         Ok(header)
     }
 
-    /// Загружает первую страницу треков плейлиста по ID с префиксом `VL` или без него.
-    /// Сохраняет повторы и `set_video_id`. Для продолжения вызови [`Pager::next_page`].
-    /// Для заголовка, общей длительности и рекомендаций используй [`Self::get_playlist`].
+    /// Loads the first page of playlist tracks. Use [`Pager::next_page`] to continue or
+    /// [`Self::get_playlist`] for the header, duration and recommendations.
     pub async fn get_playlist_page(&self, id: &str) -> Result<Pager<'_, Track>> {
         let options = PlaylistOptions {
             limit: Some(0),
@@ -312,39 +306,40 @@ pub(super) fn header_meta(header: &Value) -> Result<Value> {
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "UPPERCASE")]
-/// Кому доступен плейлист. При создании по умолчанию выбран `Private`.
+/// Who can access a playlist.
 pub enum PrivacyStatus {
-    /// Доступен всем и виден в поиске.
+    /// Anyone can find and open it.
     Public,
     #[default]
-    /// Доступен только владельцу.
+    /// Only the owner can open it.
     Private,
-    /// Доступен по ссылке.
+    /// Anyone with the link can open it.
     Unlisted,
 }
 
 #[derive(Clone, Copy, Debug)]
-/// Порядок треков в плейлисте. Для перемещения отдельных записей выбери `Manual`.
+/// Playlist track ordering.
 pub enum PlaylistSortOrder {
-    /// Ручной порядок.
+    /// Manual ordering.
     Manual,
-    /// Новые записи в начале.
+    /// Newest additions first.
     NewestFirst,
-    /// Новые записи в конце.
+    /// Oldest additions first.
     NewestLast,
-    /// Сначала треки с большим числом голосов.
+    /// Highest vote totals first.
     TopVoted,
-    /// По названию трека.
+    /// Sort by track title.
     Title,
-    /// По исполнителю.
+    /// Sort by artist.
     Artist,
-    /// По альбому.
+    /// Sort by album.
     Album,
 }
 
 impl PlaylistSortOrder {
     fn action(self) -> Value {
         use PlaylistSortOrder::*;
+        // WEB_REMIX edit commands use separate number spaces for dynamic and fixed ordering.
         let dynamic = |order: i32| json!({"action":"ACTION_SET_PLAYLIST_DYNAMIC_SORT_PREFERENCE","playlistDynamicSortPreference":order});
         let fixed = |order: i32| json!({"action":"ACTION_SET_PLAYLIST_VIDEO_ORDER","playlistVideoOrder":order});
         match self {
@@ -360,51 +355,74 @@ impl PlaylistSortOrder {
 }
 
 #[derive(Clone, Copy, Debug)]
-/// Кто может голосовать за треки в совместном плейлисте.
+// Wire values for itemVotePermission in ACTION_SET_ALLOW_ITEM_VOTE.
+/// Who can vote on playlist entries.
 pub enum PlaylistVoteEditOptions {
-    /// Голосовать могут все.
+    /// Everyone can vote.
     EveryoneCanVote = 1,
-    /// Голосовать могут только соавторы.
+    /// Only collaborators can vote.
     CollaboratorsOnly = 2,
-    /// Голосование выключено.
+    /// Voting is disabled.
     Off = 3,
 }
 
 #[derive(Default)]
-/// Начальный состав и доступ к новому плейлисту. По умолчанию он пустой и закрытый.
+/// Initial tracks and visibility for a new playlist.
 pub struct CreatePlaylist<'a> {
-    /// Доступ к плейлисту.
+    /// Visibility of the new playlist. Defaults to private.
     pub privacy: PrivacyStatus,
-    /// ID треков для добавления при создании.
+    /// Initial video IDs in insertion order.
     pub video_ids: Option<&'a [&'a str]>,
-    /// ID плейлиста, из которого нужно скопировать треки.
+    /// Playlist to copy into the new list.
     pub source_playlist: Option<&'a str>,
 }
 
 #[derive(Default)]
-/// Изменения плейлиста. Заполни только нужные поля. У всех полей по умолчанию стоит
-/// `None`.
+/// Changes to a playlist. Leave fields at `None` to keep their current values.
 pub struct EditPlaylist<'a> {
-    /// Новое название. Строка из одних пробелов недопустима.
+    /// New nonblank title without angle brackets.
     pub title: Option<&'a str>,
-    /// Новое описание. `Some("")` удалит старый текст.
+    /// New description. Use `Some("")` to clear it.
     pub description: Option<&'a str>,
-    /// Кто может открыть плейлист.
+    /// New visibility setting.
     pub privacy: Option<PrivacyStatus>,
-    /// `Some(true)` создает приглашение. `Some(false)` закрывает доступ к редактированию для
-    /// соавторов.
+    /// Use `Some(true)` to enable collaboration and request an invitation link.
     pub collaboration: Option<bool>,
-    /// Пара из `set_video_id` перемещаемой записи и `set_video_id` следующей. `None` на второй
-    /// позиции переносит запись в конец.
+    /// The entry's `set_video_id` and that of its new successor. Use `None` as the successor to
+    /// move it to the end.
     pub move_item: Option<(&'a str, Option<&'a str>)>,
-    /// ID плейлиста, треки которого нужно добавить.
+    /// ID of a playlist whose tracks should be added.
     pub add_playlist_id: Option<&'a str>,
-    /// Порядок треков после изменения.
+    /// New track ordering.
     pub sort_order: Option<PlaylistSortOrder>,
-    /// Добавлять новые треки в начало списка.
+    /// Whether to insert new tracks at the top.
     pub add_to_top: Option<bool>,
-    /// Кто может голосовать за треки.
+    /// Voting permissions.
     pub vote_option: Option<PlaylistVoteEditOptions>,
+}
+
+/// Outcome after all destination entries have been confirmed. A move is not atomic.
+#[derive(Debug)]
+#[must_use = "check whether removal from the source was confirmed"]
+#[non_exhaustive]
+pub enum PlaylistMove {
+    /// Both writes succeeded. `added` contains the new destination entries in request order.
+    Moved { added: Vec<PlaylistEntry> },
+    /// Copying succeeded, but removal failed or could not be confirmed. Do not repeat the copy.
+    RemovalFailed {
+        added: Vec<PlaylistEntry>,
+        error: Error,
+    },
+}
+
+fn confirm_edit(edit: &PlaylistEdit) -> Result<()> {
+    match edit.status() {
+        Some(ChangeStatus::Succeeded) => Ok(()),
+        Some(ChangeStatus::Failed | ChangeStatus::Rejected | ChangeStatus::Denied) => {
+            Err(Error::Rejected)
+        }
+        _ => Err(Error::UnknownOutcome),
+    }
 }
 
 fn edit_result(result: Value) -> PlaylistEdit {
@@ -535,10 +553,7 @@ impl YTMusic {
         Ok(id)
     }
 
-    /// Открывает личный плейлист понравившихся треков `LM`.
-    ///
-    /// Список лежит в `tracks`. Для `limit` действуют правила `get_playlist`: первая страница
-    /// не входит в лимит.
+    /// Opens the signed-in user's liked songs. The limit applies after the first page.
     pub async fn get_liked_songs(&self, limit: Option<usize>) -> Result<Playlist> {
         self.get_playlist(
             "LM",
@@ -550,10 +565,7 @@ impl YTMusic {
         .await
     }
 
-    /// Открывает личный плейлист сохраненных выпусков `SE`.
-    ///
-    /// Смотри массив `tracks`. Передай `Some(0)` для первой страницы или `None` для всей
-    /// подборки.
+    /// Opens the signed-in user's saved podcast episodes. The limit applies after the first page.
     pub async fn get_saved_episodes(&self, limit: Option<usize>) -> Result<Playlist> {
         self.get_playlist(
             "SE",
@@ -565,10 +577,7 @@ impl YTMusic {
         .await
     }
 
-    /// Ставит или снимает оценку плейлиста.
-    ///
-    /// Передай `playlist_id` без префикса `VL`. Для сохранения выбери `LikeStatus::Like`, для
-    /// снятия оценки `LikeStatus::Indifferent`.
+    /// Rates a playlist. Use `LikeStatus::Indifferent` to remove the rating.
     pub async fn rate_playlist(&self, id: &str, rating: super::LikeStatus) -> Result<Change> {
         self.change(
             rating.endpoint(),
@@ -578,11 +587,9 @@ impl YTMusic {
         .map(Change::from)
     }
 
-    /// Создает плейлист и возвращает его ID.
-    ///
-    /// По умолчанию плейлист закрытый. Название не должно содержать `<` и `>`. Из описания
-    /// удаляются HTML-теги. Если сервис не прислал ID, вернется [`Error::UnknownOutcome`].
-    /// Проверь список своих плейлистов перед повтором.
+    /// Creates a private playlist by default. The title must be nonblank and contain no angle
+    /// brackets. HTML tags are stripped from the description. If the service omits the ID, check
+    /// your playlists before retrying [`Error::UnknownOutcome`].
     pub async fn create_playlist(
         &self,
         title: &str,
@@ -615,11 +622,9 @@ impl YTMusic {
         self.change("browse/edit_playlist", &body).await
     }
 
-    /// Ставит собственную обложку на плейлист. Нужна браузерная сессия.
-    ///
-    /// Передай ID плейлиста и путь к JPEG или PNG до 16 МиБ включительно.
-    /// Файл передается без обработки, включая метаданные. При [`Error::UnknownOutcome`]
-    /// проверь плейлист через [`Self::get_playlist`] перед повтором.
+    /// Sets a custom cover using a browser session. Supply a JPEG or PNG up to 16 MiB. File
+    /// metadata is sent unchanged. On [`Error::UnknownOutcome`], check the playlist before
+    /// retrying.
     pub async fn set_playlist_thumbnail(&self, id: &str, path: impl AsRef<Path>) -> Result<()> {
         self.require_auth()?;
         if !self.browser_session() {
@@ -641,10 +646,8 @@ impl YTMusic {
         .await
     }
 
-    /// Снимает собственную обложку плейлиста и возвращает стандартную. Нужна сессия.
-    ///
-    /// Сохрани оригинал отдельно, если захочешь вернуть картинку. После
-    /// [`Error::UnknownOutcome`] проверь плейлист перед повторной записью.
+    /// Restores the default cover. Keep your own copy of the original image. Check the remote
+    /// state before retrying an unconfirmed removal.
     pub async fn remove_playlist_thumbnail(&self, id: &str) -> Result<()> {
         self.require_auth()?;
         check_cover_id(id)?;
@@ -682,10 +685,8 @@ impl YTMusic {
         Err(Error::UnknownOutcome)
     }
 
-    /// Принимает приглашение в совместный плейлист.
-    ///
-    /// Из ссылки приглашения возьми `list` для `id` и `jct` для `token`. Держи токен в
-    /// секрете. Проверь `status` в результате.
+    /// Accepts an invitation. Pass `list` from the invitation URL as `id` and `jct` as `token`.
+    /// Keep the token private and check the returned status.
     pub async fn join_collaborative_playlist(&self, id: &str, token: &str) -> Result<PlaylistEdit> {
         check_id(token, "collaboration token")?;
         let action = json!({"action":"ACTION_JOIN_COLLABORATION","joinCollaborationToken":token});
@@ -694,11 +695,9 @@ impl YTMusic {
             .map(edit_result)
     }
 
-    /// Меняет указанные свойства своего плейлиста одним запросом.
-    ///
-    /// Передай хотя бы одно изменение. Для очистки описания задай `Some("")`. При включении
-    /// совместной работы проверь `status` и `join_collaboration_token`. Если сервис не
-    /// прислал ссылку, токен равен `None`.
+    /// Applies one or more changes. Use `Some("")` to clear the description. When enabling
+    /// collaboration, check `status` and `join_collaboration_token`. A missing invitation link
+    /// leaves the token unset.
     pub async fn edit_playlist(&self, id: &str, edit: EditPlaylist<'_>) -> Result<PlaylistEdit> {
         let mut actions = Vec::new();
         if let Some(name) = edit.title {
@@ -747,11 +746,8 @@ impl YTMusic {
         self.update_playlist(id, actions).await.map(edit_result)
     }
 
-    /// Добавляет треки или содержимое другого плейлиста.
-    ///
-    /// Для копирования списка передай `&[]` и `Some(source_id)`. При `duplicates: false`
-    /// повтор ID внутри запроса вызовет `Error::Invalid`. При успехе смотри `status` и
-    /// `added` с парами ID новых записей.
+    /// Adds video IDs or copies a playlist with `&[]` and `Some(source_id)`. Repeated IDs require
+    /// `duplicates: true`. Inspect `status` and the per-entry results in `added`.
     pub async fn add_playlist_items(
         &self,
         id: &str,
@@ -783,10 +779,64 @@ impl YTMusic {
         self.update_playlist(id, actions).await.map(edit_result)
     }
 
-    /// Удаляет указанные вхождения треков из плейлиста.
+    /// Copies specific occurrences, then removes them only after confirming every destination ID.
     ///
-    /// Преобразуй каждый трек через `PlaylistEntry::try_from(track)?`. Если хотя бы одна пара
-    /// неполная, клиент отклонит всю операцию до отправки.
+    /// The playlists must be distinct. Repeated songs require distinct source `set_video_id`s.
+    /// An error before removal leaves the source untouched. The destination may already contain
+    /// some copies. After interruption or an unconfirmed write, inspect both lists before retrying.
+    /// [`PlaylistMove::RemovalFailed`] retains the destination entries and the removal error.
+    pub async fn move_playlist_items(
+        &self,
+        source: &str,
+        destination: &str,
+        entries: &[PlaylistEntry],
+    ) -> Result<PlaylistMove> {
+        if playlist_key(source)? == playlist_key(destination)? {
+            return Err(Error::Invalid("identical playlists"));
+        }
+        if entries.is_empty() {
+            return Err(Error::Invalid("empty playlist move"));
+        }
+        let mut seen = HashSet::new();
+        let mut ids = Vec::with_capacity(entries.len());
+        for entry in entries {
+            entry.validate()?;
+            if !seen.insert(entry.set_video_id.as_str()) {
+                return Err(Error::Invalid("duplicate playlist entry"));
+            }
+            ids.push(entry.video_id.as_str());
+        }
+
+        let copy = self
+            .add_playlist_items(destination, &ids, None, true)
+            .await?;
+        confirm_edit(&copy)?;
+        let added = copy
+            .added
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Error::UnknownOutcome)?;
+        seen.clear();
+        if added.len() != entries.len()
+            || !added
+                .iter()
+                .zip(&ids)
+                .all(|(item, id)| item.video_id == *id && seen.insert(item.set_video_id.as_str()))
+        {
+            return Err(Error::UnknownOutcome);
+        }
+        match self
+            .remove_playlist_items(source, entries)
+            .await
+            .and_then(|edit| confirm_edit(&edit))
+        {
+            Ok(()) => Ok(PlaylistMove::Moved { added }),
+            Err(error) => Ok(PlaylistMove::RemovalFailed { added, error }),
+        }
+    }
+
+    /// Removes specific occurrences. Convert each track with `PlaylistEntry::try_from(track)?`. An
+    /// incomplete ID pair rejects the entire request before transmission.
     pub async fn remove_playlist_items(
         &self,
         id: &str,
@@ -803,10 +853,8 @@ impl YTMusic {
         self.update_playlist(id, actions).await.map(edit_result)
     }
 
-    /// Удаляет весь плейлист из аккаунта владельца.
-    ///
-    /// Перед вызовом проверь название и ID. Чтобы только убрать чужой список из медиатеки,
-    /// сними оценку через `rate_playlist`. При успешном удалении ожидай `STATUS_SUCCEEDED`.
+    /// Deletes a playlist you own. Check the title and ID first. To remove another user's playlist
+    /// from your library, clear its rating instead. Check for `STATUS_SUCCEEDED`.
     pub async fn delete_playlist(&self, id: &str) -> Result<Change> {
         self.change("playlist/delete", &json!({"playlistId":playlist_key(id)?}))
             .await

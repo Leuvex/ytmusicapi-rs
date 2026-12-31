@@ -24,8 +24,8 @@ mod watch;
 pub use home::HomeFilter;
 pub use library::LibraryOrder;
 pub use playlists::{
-    CreatePlaylist, EditPlaylist, PlaylistOptions, PlaylistSortOrder, PlaylistVoteEditOptions,
-    PrivacyStatus,
+    CreatePlaylist, EditPlaylist, PlaylistMove, PlaylistOptions, PlaylistSortOrder,
+    PlaylistVoteEditOptions, PrivacyStatus,
 };
 pub use search::{Filter, Scope, SearchOptions};
 pub use tracks::{LikeStatus, SongMetadata};

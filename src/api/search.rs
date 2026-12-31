@@ -17,50 +17,50 @@ use crate::{
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Тип результатов поиска. Без фильтра сервис может вернуть сразу несколько типов
-/// карточек.
+/// Result category for a filtered search.
 pub enum Filter {
-    /// Альбомы.
+    /// Albums.
     Albums,
-    /// Исполнители.
+    /// Artists.
     Artists,
-    /// Все типы плейлистов.
+    /// All playlist categories.
     Playlists,
-    /// Пользовательские плейлисты.
+    /// Community playlists.
     CommunityPlaylists,
-    /// Редакционные плейлисты.
+    /// Editorial playlists.
     FeaturedPlaylists,
-    /// Треки.
+    /// Songs.
     Songs,
-    /// Видео.
+    /// Videos.
     Videos,
-    /// Профили пользователей.
+    /// User profiles.
     Profiles,
-    /// Подкасты.
+    /// Podcasts.
     Podcasts,
-    /// Выпуски подкастов.
+    /// Podcast episodes.
     Episodes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Раздел аккаунта для поиска. Оба варианта требуют сессии.
+/// Personal collection to search. Requires a session.
 pub enum Scope {
-    /// Поиск в медиатеке. Фильтры `CommunityPlaylists` и `FeaturedPlaylists` недоступны.
+    /// Search saved library items.
     Library,
-    /// Поиск в личных загрузках. Оставь `filter: None`.
+    /// Search personal uploads. Category filters are unavailable in this scope.
     Uploads,
 }
 
 #[derive(Debug, Clone, Copy)]
-/// Фильтр, область и размер выдачи для `YTMusic::search`.
+/// Category, scope and pagination settings for a search.
 pub struct SearchOptions {
-    /// Один тип результатов. По умолчанию поиск по всем типам.
+    /// A single category, or `None` for mixed results.
     pub filter: Option<Filter>,
-    /// Где искать. При `None` поиск идет по всему каталогу.
+    /// Where to search. `None` searches the public catalog.
     pub scope: Option<Scope>,
-    /// Сколько результатов запрашивать при загрузке следующих страниц. По умолчанию 20.
+    /// Target number of results for searches with continuations. Whole pages are kept. Defaults to
+    /// 20.
     pub limit: usize,
-    /// При `true` искать исходный запрос без исправлений. По умолчанию `false`.
+    /// Disable automatic spelling correction.
     pub ignore_spelling: bool,
 }
 
@@ -76,6 +76,7 @@ impl Default for SearchOptions {
 }
 
 impl Filter {
+    // The second value is the varying fragment of the search filter chip params.
     fn spec(self) -> (&'static str, &'static str) {
         match self {
             Self::Songs => ("song", "II"),
@@ -196,20 +197,15 @@ fn search_correction(section: &Value) -> Option<SearchCorrection> {
 }
 
 impl YTMusic {
-    /// Ищет музыку, плейлисты, профили и подкасты по строке `query`.
-    ///
-    /// Выбери вариант [`Card`] или вызови [`Card::track`]. Для трека пригодится `video_id`, для альбома и
-    /// исполнителя `browse_id`. Фильтр или поиск по загрузкам включает догрузку страниц до
-    /// `limit`. Для личного поиска нужна сессия.
+    /// Searches the catalog or a personal collection. Use `video_id` for tracks and `browse_id`
+    /// for albums and artists. Filtered searches and uploads can follow continuations up to
+    /// `limit`. Personal searches require a session.
     pub async fn search(&self, query: &str, options: SearchOptions) -> Result<Vec<Card>> {
         Ok(self.search_results(query, options, None).await?.items)
     }
 
-    /// Ищет музыку и показывает, предложил ли сервис исправление или применил его.
-    ///
-    /// `query` содержит исходную строку. В `correction` лежат `query` и `applied`
-    /// либо `None`, если исправления нет. `results` совпадает с выдачей [`Self::search`].
-    /// Использует те же [`SearchOptions`] и не повторяет поиск по предложенному тексту.
+    /// Returns results and any proposed or applied spelling correction in one request sequence.
+    /// Does not run a second search for the corrected text.
     pub async fn search_with_corrections(
         &self,
         query: &str,
@@ -226,9 +222,8 @@ impl YTMusic {
         })
     }
 
-    /// Загружает только первую страницу поиска. `options.limit` здесь не используется.
-    /// Для продолжения выбери фильтр или поиск по загрузкам. Клиент сохраняет запрос,
-    /// параметры и категорию каждого раздела для [`Pager::next_page`].
+    /// Loads the first page regardless of `options.limit`. Use a filter or the uploads scope for
+    /// pagination. [`Pager::next_page`] reuses the query and section metadata.
     pub async fn search_page(
         &self,
         query: &str,
@@ -368,10 +363,8 @@ impl YTMusic {
         Ok(results)
     }
 
-    /// Подбирает продолжения поисковой строки.
-    ///
-    /// В каждой подсказке есть `text`, `runs`,
-    /// `from_history` и `feedback_token`. Для удаления подсказки сохрани весь объект.
+    /// Lists completions for a query prefix. Keep the full suggestions to remove history entries
+    /// later.
     pub async fn get_search_suggestions(&self, query: &str) -> Result<Vec<Suggestion>> {
         let response = self
             .post(
@@ -703,11 +696,8 @@ fn search_item(v: &Value, filter: Option<&str>, category: Option<&str>) -> Resul
 }
 
 impl YTMusic {
-    /// Удаляет выбранные запросы из истории поиска текущего аккаунта.
-    ///
-    /// Передай список из `get_search_suggestions`. Индексы начинаются с
-    /// нуля. `None` выбирает все записи с токеном. Если в списке нет истории, вернется
-    /// `Error::Invalid`. Результат `true` подтверждает обработку первого токена.
+    /// Removes history suggestions by zero-based index, or all entries with tokens for `None`.
+    /// Requires at least one history suggestion. A `true` value confirms only the first token.
     pub async fn remove_search_suggestions(
         &self,
         suggestions: &[Suggestion],
@@ -719,7 +709,7 @@ impl YTMusic {
         Ok(data.first().and_then(|item| item.is_processed) == Some(true))
     }
 
-    /// Возвращает результаты в порядке ответа сервиса. Отсутствие результата не подтверждает удаление.
+    /// Returns all removal results in service order. Missing results do not confirm deletion.
     pub async fn remove_search_suggestions_detailed(
         &self,
         suggestions: &[Suggestion],

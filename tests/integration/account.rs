@@ -1023,3 +1023,53 @@ async fn library_stops_on_empty_pages_and_rejects_repeated_tokens() {
     ));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn builder_applies_settings_and_rating_shortcuts_send_one_request_each() {
+    let ok = r#"{"status":"STATUS_SUCCEEDED"}"#;
+    let (addr, server) = serve(&[ok, ok], "cs", Some("SAPISIDHASH")).await;
+    let yt = YTMusic::builder()
+        .language("cs")
+        .region("RU")
+        .user("profile")
+        .session(browser())
+        .http(http(addr))
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .unwrap();
+    assert_eq!(
+        yt.like_song("v").await.unwrap().status(),
+        Some(ChangeStatus::Succeeded)
+    );
+    assert_eq!(
+        yt.unlike_song("v").await.unwrap().status(),
+        Some(ChangeStatus::Succeeded)
+    );
+    let calls = server.await.unwrap();
+    for ((path, body), action) in calls.iter().zip(["like", "removelike"]) {
+        assert!(path.starts_with(&format!("/youtubei/v1/like/{action}?")));
+        assert_eq!(body["target"]["videoId"], "v");
+        assert_eq!(body["context"]["user"]["onBehalfOfUser"], "profile");
+    }
+    assert!(matches!(
+        YTMusic::builder().proxy("://").build(),
+        Err(Error::Invalid("proxy"))
+    ));
+    assert!(matches!(
+        YTMusic::builder().region("bad").build(),
+        Err(Error::Invalid("region"))
+    ));
+}
+
+#[tokio::test]
+async fn error_hints_and_json_locations_hide_private_values() {
+    let (yt, server) = mock(&["429", "{\n\"x\":}"]).await;
+    let err = yt.get_home(1).await.err().unwrap();
+    assert!(err.hint().contains("rate"));
+    let err = yt.get_home(1).await.err().unwrap();
+    assert!(err.to_string().contains("line 2, column"));
+    assert!(Error::UnknownOutcome.hint().contains("before retrying"));
+    let private = Error::Json(serde_json::from_str::<u32>(r#""private-value""#).unwrap_err());
+    assert!(!format!("{private} {}", private.hint()).contains("private-value"));
+    server.await.unwrap();
+}

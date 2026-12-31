@@ -17,21 +17,19 @@ use std::path::Path;
 use tokio::{fs::File, io::AsyncReadExt};
 use tokio_util::io::ReaderStream;
 
+// Client-side upload policy: reject files at or above 300 MiB before opening a slot.
 const MAX_BYTES: u64 = 300 * 1024 * 1024;
 
-/// Итог отправки файла. Проверяй этот результат даже при успешном завершении HTTP-запроса.
+/// Result of sending a local audio file.
 pub enum UploadResult {
-    /// Сервер принял файл. На обработку может потребоваться время.
+    /// The upload endpoint accepted the file.
     Succeeded,
-    /// Сервер отклонил запрос. Посмотри HTTP-статус через `response.status()`.
+    /// The server rejected the upload. Inspect the HTTP response privately.
     Rejected(reqwest::Response),
 }
 
 impl YTMusic {
-    /// Показывает треки, загруженные с устройства в личную коллекцию.
-    ///
-    /// Сохрани `entity_id` для удаления файла из аккаунта. Для сведений о воспроизведении
-    /// используй `video_id`. Это разные идентификаторы.
+    /// Lists tracks uploaded by the signed-in user.
     pub async fn get_library_upload_songs(
         &self,
         limit: Option<usize>,
@@ -47,10 +45,7 @@ impl YTMusic {
         )
         .await
     }
-    /// Загружает список альбомов из личных файлов.
-    ///
-    /// Передай `browse_id` альбома в `get_library_upload_album`. Параметр `order` задает
-    /// сортировку.
+    /// Lists albums in the user's uploaded collection.
     pub async fn get_library_upload_albums(
         &self,
         limit: Option<usize>,
@@ -66,10 +61,8 @@ impl YTMusic {
         )
         .await
     }
-    /// Показывает исполнителей из личных загрузок.
-    ///
-    /// Для списка треков исполнителя возьми `browse_id` выбранной карточки и вызови
-    /// `get_library_upload_artist`.
+    /// Lists artists from personal uploads. Use their IDs with
+    /// [`Self::get_library_upload_artist`].
     pub async fn get_library_upload_artists(
         &self,
         limit: Option<usize>,
@@ -85,10 +78,7 @@ impl YTMusic {
         )
         .await
     }
-    /// Загружает личные записи одного исполнителя.
-    ///
-    /// Используй ID из `get_library_upload_artists`. Если нужен весь список треков, передай
-    /// `None` вместо лимита.
+    /// Lists uploaded tracks for a library artist. Pass `None` for all pages.
     pub async fn get_library_upload_artist(
         &self,
         id: &str,
@@ -98,10 +88,7 @@ impl YTMusic {
         self.library(id, Collection::Uploads, limit, None, false, uploaded_tracks)
             .await
     }
-    /// Открывает альбом из личных загрузок.
-    ///
-    /// Метод принимает `browse_id` из `get_library_upload_albums`. Ответ содержит `tracks`,
-    /// `track_count` и суммарную длительность в `duration_seconds`.
+    /// Loads an uploaded album using its full browse ID.
     pub async fn get_library_upload_album(&self, id: &str) -> Result<Album> {
         self.require_auth()?;
         let data = self.browse(id).await?;
@@ -135,11 +122,9 @@ impl YTMusic {
         Ok(album)
     }
 
-    /// Удаляет загруженный трек или альбом из аккаунта.
-    ///
-    /// Для трека передай `entity_id`, для альбома его полный `browse_id`. Удаление альбома
-    /// затрагивает все его треки. Проверь результат повторным чтением списка загрузок.
-    /// Локальные файлы останутся на диске.
+    /// Deletes an uploaded track by entity ID or an album by browse ID. Deleting an album removes
+    /// all its tracks from the account. Local files are unaffected. Check the collection
+    /// afterwards.
     pub async fn delete_upload_entity(&self, id: &str) -> Result<()> {
         let entity = id
             .strip_prefix("FEmusic_library_privately_owned_release_detail")
@@ -163,7 +148,7 @@ impl YTMusic {
         Ok(())
     }
 
-    /// Загружает файл и возвращает итог с кодом HTTP без объекта ответа.
+    /// Uploads a file and returns its HTTP outcome without the response object.
     pub async fn upload_song_status(&self, path: impl AsRef<Path>) -> Result<WriteStatus> {
         Ok(match self.upload_song(path).await? {
             UploadResult::Succeeded => WriteStatus::Accepted(200),
@@ -171,12 +156,9 @@ impl YTMusic {
         })
     }
 
-    /// Отправляет локальный файл в личную коллекцию через браузерную сессию.
-    ///
-    /// Допустимы расширения `mp3`, `m4a`, `wma`, `flac`, `ogg` в нижнем регистре. Размер
-    /// строго меньше 300 МиБ. При HTTP 200 вернется `UploadResult::Succeeded`, при другом
-    /// статусе проверь ответ внутри `UploadResult::Rejected`. Если отправка файла прервалась
-    /// или завершилась HTTP 5xx, при [`Error::UnknownOutcome`] проверь список загрузок перед повтором.
+    /// Uploads a file smaller than 300 MiB using a browser session. Supported lowercase extensions
+    /// are `mp3`, `m4a`, `wma`, `flac` and `ogg`. HTTP 200 means acceptance. Check the library
+    /// before retrying an interrupted or unconfirmed upload.
     pub async fn upload_song(&self, path: impl AsRef<Path>) -> Result<UploadResult> {
         self.require_auth()?;
         if !self.browser_session() {
@@ -201,6 +183,7 @@ impl YTMusic {
         if size >= MAX_BYTES {
             return Err(Error::Invalid("file must be smaller than 300 MiB"));
         }
+        // A 64 KiB read buffer bounds memory usage independently of upload size.
         let stream = ReaderStream::with_capacity(file.take(size), 64 * 1024);
         let response = self
             .send_upload(name, size, reqwest::Body::wrap_stream(stream))

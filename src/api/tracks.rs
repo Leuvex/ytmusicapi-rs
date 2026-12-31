@@ -17,20 +17,14 @@ use crate::{
 use serde_json::{Value, json};
 
 impl YTMusic {
-    /// Загружает разделы с рекомендациями к треку.
-    ///
-    /// Передай строку `related` из `get_watch_playlist`. Если сервис вернул `None`, пропусти
-    /// запрос.
+    /// Loads related sections using the `related` browse ID from a watch queue.
     pub async fn get_song_related(&self, id: &str) -> Result<Vec<Section>> {
         check_id(id, "empty related ID")?;
         let response = self.browse(id).await?;
         mixed(contents(&response["contents"]["sectionListRenderer"])?)
     }
 
-    /// Показывает, кто работал над записью.
-    ///
-    /// Используй `credits_browse_id` трека с префиксом `MPTC`. В каждой группе есть заголовок
-    /// `localized_title` и список имен `data`. Остальные группы собраны в `other_sections`.
+    /// Loads contributors and metadata sources using the track's `MPTC` credits ID.
     pub async fn get_song_credits(&self, id: &str) -> Result<Credits> {
         if !id.starts_with("MPTC") || id == "MPTC" {
             return Err(Error::Invalid("credits ID must start with MPTC"));
@@ -63,11 +57,9 @@ impl YTMusic {
         parse(credits, "credits")
     }
 
-    /// Запрашивает сведения о треке и доступности воспроизведения по `video_id`.
-    ///
-    /// Сначала проверь `SongDetails::status`. Даже успешный запрос может вернуть
-    /// недоступный трек. `None` или ноль вместо `signature_timestamp` включает расчет по дате.
-    /// Для `add_history_item` сохрани ответ целиком.
+    /// Requests player metadata by video ID. Inspect the playback status even after HTTP success.
+    /// A missing or zero signature timestamp uses a date-based estimate. Keep the full result for
+    /// recording history.
     pub async fn get_song(
         &self,
         id: &str,
@@ -75,6 +67,7 @@ impl YTMusic {
     ) -> Result<SongDetails> {
         check_id(id, "videoId")?;
         let stamp = signature_timestamp.filter(|&n| n > 0).unwrap_or_else(|| {
+            // Estimate the player build day as yesterday in UTC. For an exact value read base.js.
             (time::OffsetDateTime::now_utc().unix_timestamp() / 86400 - 1).max(0) as u64
         });
         let body = json!({"video_id":id,"playbackContext":{"contentPlaybackContext":{"signatureTimestamp":stamp}}});
@@ -115,10 +108,8 @@ impl YTMusic {
         })
     }
 
-    /// Находит адрес скрипта плеера на сайте YouTube Music.
-    ///
-    /// Адрес берется со страницы сайта и должен принадлежать `music.youtube.com`. Клиент
-    /// сохраняет сведения о странице до конца своей работы.
+    /// Finds the player script on the YouTube Music site. The client caches site metadata and
+    /// accepts only URLs on `music.youtube.com`.
     pub async fn get_basejs_url(&self) -> Result<String> {
         let path = self
             .site()
@@ -135,11 +126,9 @@ impl YTMusic {
         Ok(url.into())
     }
 
-    /// Читает `signatureTimestamp` из скрипта плеера.
-    ///
-    /// Передай `None` для автоматического поиска или адрес `base.js` от `get_basejs_url`.
-    /// Метод читает текст скрипта без запуска JavaScript. Полученное число подходит для
-    /// `get_song`.
+    /// Reads the signature timestamp from `base.js` without executing JavaScript. Pass `None` to
+    /// locate the script automatically or supply the URL from [`Self::get_basejs_url`]. Use the
+    /// result with [`Self::get_song`].
     pub async fn get_signature_timestamp(&self, url: Option<&str>) -> Result<u64> {
         let default;
         let url = match url {
@@ -164,12 +153,8 @@ impl YTMusic {
             .ok_or(Error::Format("signatureTimestamp"))
     }
 
-    /// Получает текст по ID из поля `lyrics` очереди.
-    ///
-    /// При `timestamps: true` вариант [`Lyrics::Timed`] содержит
-    /// строки с `text`, `start_ms` и `end_ms` в миллисекундах. Без меток получишь [`Lyrics::Plain`].
-    /// При отсутствии текста получишь `Ok(None)`. Запрос меток с браузерной сессией
-    /// выполняется без данных аккаунта.
+    /// Loads lyrics by their queue ID. Timed lines use milliseconds. Returns `Ok(None)` if
+    /// unavailable. Timed requests using a browser session omit account credentials.
     pub async fn get_lyrics(&self, id: &str, timestamps: bool) -> Result<Option<Lyrics>> {
         check_id(id, "empty lyrics ID")?;
         let data = if timestamps {
@@ -177,6 +162,7 @@ impl YTMusic {
             if self.browser_session() {
                 context["user"] = json!({});
             }
+            // Use the Android Music 7.21.50 request format for the timed lyrics renderer.
             context["client"]["clientName"] = "ANDROID_MUSIC".into();
             context["client"]["clientVersion"] = "7.21.50".into();
             self.send_api(
@@ -218,7 +204,7 @@ impl YTMusic {
     }
 }
 
-/// Дополнительные сведения о записи без адресов воспроизведения.
+/// Additional song details extracted from the player response.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct SongMetadata {
@@ -230,9 +216,9 @@ pub struct SongMetadata {
     pub publish_date: Option<String>,
     pub description: Option<String>,
     pub thumbnails: Vec<Thumbnail>,
-    /// Признак эфира в момент ответа (`isLive`).
+    /// Whether the recording is live at the time of the request.
     pub is_live: Option<bool>,
-    /// Признак материала трансляции, в том числе завершившейся (`isLiveContent`).
+    /// Whether the recording originated as live content.
     pub is_live_content: Option<bool>,
     pub is_private: Option<bool>,
     pub is_unlisted: Option<bool>,
@@ -241,7 +227,8 @@ pub struct SongMetadata {
 }
 
 impl SongDetails {
-    /// Читает данные без сетевого запроса. Даты сохраняют точность исходного ответа.
+    /// Extracts available metadata without making another request. A missing count differs from
+    /// zero.
     pub fn metadata(&self) -> SongMetadata {
         let details = &self.raw["videoDetails"];
         let format = &self.raw["microformat"];
@@ -303,14 +290,14 @@ fn timed_line(line: &Value) -> Result<LyricLine> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
-/// Оценка трека или плейлиста. Для снятия оценки выбери `Indifferent`.
+/// Rating to submit for a track or playlist.
 pub enum LikeStatus {
-    /// Поставить отметку «Нравится».
+    /// Mark as liked.
     Like,
-    /// Поставить отметку «Не нравится».
+    /// Mark as disliked.
     Dislike,
     #[default]
-    /// Снять оценку.
+    /// Remove the current rating.
     Indifferent,
 }
 
@@ -325,10 +312,18 @@ impl LikeStatus {
 }
 
 impl YTMusic {
-    /// Ставит или снимает оценку трека в текущем аккаунте.
-    ///
-    /// Передай `video_id`. Значение `LikeStatus::Indifferent` снимает оценку. После изменения
-    /// можно проверить список через `get_liked_songs`.
+    /// Likes a song by video ID. Equivalent to [`Self::rate_song`] with [`LikeStatus::Like`].
+    pub async fn like_song(&self, id: &str) -> Result<Change> {
+        self.rate_song(id, LikeStatus::Like).await
+    }
+
+    /// Clears the current rating, including a dislike. To dislike a song use [`Self::rate_song`].
+    pub async fn unlike_song(&self, id: &str) -> Result<Change> {
+        self.rate_song(id, LikeStatus::Indifferent).await
+    }
+
+    /// Sets or clears a track rating by video ID. Use `LikeStatus::Indifferent` to clear it. Check
+    /// the returned status or reload liked songs.
     pub async fn rate_song(&self, id: &str, rating: LikeStatus) -> Result<Change> {
         check_id(id, "videoId")?;
         self.change(rating.endpoint(), &json!({"target":{"videoId":id}}))

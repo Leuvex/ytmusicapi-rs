@@ -15,17 +15,17 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug)]
-/// Настройки очереди. Заполни хотя бы одно поле из `video_id` и `playlist_id`.
+/// Queue settings. Provide a video ID, a playlist ID or both.
 pub struct WatchOptions<'a> {
-    /// Стартовый `video_id`. Без плейлиста клиент запросит радио по этому треку.
+    /// Starting video ID.
     pub video_id: Option<&'a str>,
-    /// ID плейлиста для очереди.
+    /// Playlist to load.
     pub playlist_id: Option<&'a str>,
-    /// Сколько треков запросить. По умолчанию 25.
+    /// Target number of tracks, including the first page. Complete pages are kept.
     pub limit: usize,
-    /// Запросить радио. Имеет приоритет над `shuffle`.
+    /// Request a radio mix.
     pub radio: bool,
-    /// Перемешать очередь. По умолчанию выключено.
+    /// Request shuffled playback.
     pub shuffle: bool,
 }
 
@@ -41,20 +41,20 @@ impl Default for WatchOptions<'_> {
     }
 }
 
-/// Вариант очереди из ответа сервиса. Параметры выбора остаются внутри клиента.
+/// A radio filter offered by the current queue.
 pub struct RadioFilter {
-    /// Подпись на языке клиента.
+    /// Localized button label.
     pub title: String,
-    /// Сервис отметил вариант как активный.
+    /// Whether this filter is currently active.
     pub selected: bool,
     playlist_id: Option<String>,
     video_id: Option<String>,
     params: Option<String>,
 }
 
-/// Очередь и варианты радио из одного ответа [`YTMusic::get_watch_playlist_with_filters`].
+/// A queue with the filters returned by the service.
 pub struct RadioQueue<'a> {
-    /// Текущая очередь в формате [`YTMusic::get_watch_playlist`].
+    /// Current playback queue.
     pub playlist: Queue,
     client: &'a YTMusic,
     video_id: Option<String>,
@@ -63,15 +63,13 @@ pub struct RadioQueue<'a> {
 }
 
 impl RadioQueue<'_> {
-    /// Показывает варианты радио в порядке сервиса без запроса. Список может быть пустым.
+    /// Returns the current radio filters without a request.
     pub fn filters(&self) -> &[RadioFilter] {
         &self.filters
     }
 
-    /// Выбирает вариант по позиции в [`Self::filters`], начиная с нуля.
-    ///
-    /// Активный вариант не требует запроса. Новая очередь заменяет прежнюю только
-    /// после успешной загрузки всех запрошенных страниц. Затем прочитай фильтры заново.
+    /// Chooses a filter by index. An active filter needs no request. The queue is replaced only
+    /// after the requested pages load successfully. Read the filters again after a change.
     pub async fn apply_filter(&mut self, index: usize) -> Result<()> {
         let filter = self
             .filters
@@ -118,13 +116,9 @@ fn radio_filter(row: &Value) -> Option<RadioFilter> {
 }
 
 impl YTMusic {
-    /// Получает карточки треков по списку `video_id` из поиска или плейлиста.
-    ///
-    /// Клиент запрашивает до 50 разных ID за раз. Порядок и повторы сохраняются.
-    /// Если сервис пропустил трек или пометил его как недоступный, на его месте будет `None`.
-    /// Пустой список не требует запросов. Пустой ID или ID с пробелами вызывает
-    /// `Error::Invalid`. Ошибка любого запроса прерывает весь вызов.
-    /// Для проверки статуса воспроизведения используй [`Self::get_song`].
+    /// Loads up to 50 distinct video IDs per request and restores input order and duplicates.
+    /// Missing or unavailable items become `None`. An empty slice needs no request. Invalid IDs or
+    /// a failed batch fail the entire call. Check playback with [`Self::get_song`].
     pub async fn get_song_summaries(&self, video_ids: &[&str]) -> Result<Vec<Option<Track>>> {
         let mut last = HashMap::new();
         let mut unique = Vec::new();
@@ -136,6 +130,7 @@ impl YTMusic {
         }
 
         let mut tracks = vec![None; video_ids.len()];
+        // Keep music/get_queue batches at 50 distinct IDs; see the 49/50/51 boundary tests.
         for batch in unique.chunks(50) {
             let body = json!({"videoIds": batch});
             let response = self.post("music/get_queue", &body, None).await?;
@@ -163,17 +158,14 @@ impl YTMusic {
         Ok(tracks)
     }
 
-    /// Строит очередь для трека или плейлиста.
-    ///
-    /// Задай `video_id`, `playlist_id` или оба поля. Недоступные треки пропускаются. В
-    /// `lyrics` и `related` могут быть ID для запроса текста и рекомендаций. Если вкладки нет,
-    /// значение равно `None`.
+    /// Loads a queue from a video ID, a playlist ID or both. Skips unavailable tracks. The
+    /// optional `lyrics` and `related` IDs link to other pages.
     pub async fn get_watch_playlist(&self, options: WatchOptions<'_>) -> Result<Queue> {
         Ok(self.watch(options, None, false).await?.0)
     }
 
-    /// Загружает очередь вместе с вариантами радио. Принимает те же параметры,
-    /// что и [`Self::get_watch_playlist`]. Сервис может не прислать кнопки.
+    /// Loads a queue and its radio filters using the same settings as
+    /// [`Self::get_watch_playlist`]. The service may return no filters.
     pub async fn get_watch_playlist_with_filters(
         &self,
         options: WatchOptions<'_>,
@@ -198,6 +190,7 @@ impl YTMusic {
         if let Some(id) = video {
             check_id(id, "videoId")?;
         }
+        // A song radio endpoint identifies its mix by RDAMVM followed by the video ID.
         let playlist = options
             .playlist_id
             .filter(|v| !v.is_empty())

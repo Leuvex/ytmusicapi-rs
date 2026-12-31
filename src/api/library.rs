@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug)]
-/// Порядок записей в медиатеке. Параметр `None` оставляет порядок сервиса.
+/// Sort order for a library collection.
 pub enum LibraryOrder {
-    /// По алфавиту.
+    /// Alphabetical order.
     AToZ,
-    /// В обратном алфавитном порядке.
+    /// Reverse alphabetical order.
     ZToA,
-    /// Сначала недавно добавленные.
+    /// Most recently added first.
     RecentlyAdded,
 }
 
@@ -34,10 +34,8 @@ pub(super) enum Collection {
 use Collection::*;
 
 impl YTMusic {
-    /// Загружает плейлисты из личной медиатеки.
-    ///
-    /// Передай `Some(25)` для первых страниц или `None` для всего списка. Содержимое каждого
-    /// плейлиста запрашивай отдельно по `playlist_id`.
+    /// Lists owned and saved playlists. Pass `None` to load all pages. Fetch tracks separately
+    /// with [`Self::get_playlist`].
     pub async fn get_library_playlists(&self, limit: Option<usize>) -> Result<Vec<Playlist>> {
         self.library(
             "FEmusic_liked_playlists",
@@ -55,11 +53,8 @@ impl YTMusic {
         )
         .await
     }
-    /// Загружает сохраненные треки текущего аккаунта.
-    ///
-    /// С `validate_responses: true` нужен числовой лимит. Если ответ короче ожидаемого, клиент
-    /// запрашивает страницу до четырех раз и сохраняет самый длинный вариант. Для всей
-    /// медиатеки передай `None, false, None`.
+    /// Lists saved songs. Response validation requires a finite limit. For short pages the client
+    /// tries up to four reads and keeps the longest response.
     pub async fn get_library_songs(
         &self,
         limit: Option<usize>,
@@ -76,10 +71,7 @@ impl YTMusic {
         )
         .await
     }
-    /// Загружает альбомы из медиатеки.
-    ///
-    /// Выбери порядок через `LibraryOrder` или оставь `None`. У карточки есть `browse_id` для
-    /// `get_album`. Личные загрузки доступны через `get_library_upload_albums`.
+    /// Lists saved albums in the requested order. Pass `None` as the limit for all pages.
     pub async fn get_library_albums(
         &self,
         limit: Option<usize>,
@@ -95,10 +87,8 @@ impl YTMusic {
         )
         .await
     }
-    /// Показывает исполнителей, чья музыка есть в медиатеке.
-    ///
-    /// Для страницы исполнителя возьми `browse_id`. Список подписок доступен отдельно через
-    /// `get_library_subscriptions`.
+    /// Lists artists represented in the library. Use [`Self::get_library_subscriptions`] for
+    /// followed channels.
     pub async fn get_library_artists(
         &self,
         limit: Option<usize>,
@@ -114,10 +104,7 @@ impl YTMusic {
         )
         .await
     }
-    /// Показывает исполнителей, на которых подписан аккаунт.
-    ///
-    /// Возьми `browse_id` нужной записи для `unsubscribe_artists`. Параметр `order` задает
-    /// порядок выдачи.
+    /// Lists subscribed artists for the current account.
     pub async fn get_library_subscriptions(
         &self,
         limit: Option<usize>,
@@ -133,10 +120,7 @@ impl YTMusic {
         )
         .await
     }
-    /// Показывает подкасты, сохраненные в медиатеке.
-    ///
-    /// Для запроса выпусков передай `podcast_id` выбранного шоу в `get_podcast`. Отдельные
-    /// сохраненные выпуски доступны через `get_saved_episodes`.
+    /// Lists podcasts saved to the library.
     pub async fn get_library_podcasts(
         &self,
         limit: Option<usize>,
@@ -158,9 +142,7 @@ impl YTMusic {
         )
         .await
     }
-    /// Загружает каналы подкастов из медиатеки.
-    ///
-    /// Для страницы канала используй `browse_id` из карточки и метод `get_channel`.
+    /// Lists channels in the podcast library.
     pub async fn get_library_channels(
         &self,
         limit: Option<usize>,
@@ -193,6 +175,7 @@ impl YTMusic {
         let limit = limit.unwrap_or(usize::MAX);
         let mut body = json!({"browseId":id});
         if let Some(order) = order {
+            // Opaque params from WEB_REMIX library sort menu commands. Send them unchanged.
             body["params"] = match order {
                 LibraryOrder::AToZ => "ggMGKgQIARAA",
                 LibraryOrder::ZToA => "ggMGKgQIARAB",
@@ -205,6 +188,7 @@ impl YTMusic {
         let mut token = None;
         loop {
             let mut best = None;
+            // Local policy: check for a typical 25-song page and cap short-page reads at four.
             let required = if validate {
                 25.min(limit - results.len())
             } else {
@@ -241,10 +225,8 @@ impl YTMusic {
         Ok(results)
     }
 
-    /// Добавляет треки в медиатеку или убирает их оттуда.
-    ///
-    /// Передай непустой список токенов из `feedback_tokens.add` или `feedback_tokens.remove`.
-    /// Для проверки результата смотри `is_processed` у каждой позиции.
+    /// Adds or removes library items using a nonempty list of `feedback_tokens.add` or
+    /// `feedback_tokens.remove` values. Check each returned result.
     pub async fn edit_song_library_status(&self, tokens: &[&str]) -> Result<Vec<Feedback>> {
         if tokens.is_empty() || tokens.iter().any(|t| t.trim().is_empty()) {
             return Err(Error::Invalid("feedback tokens"));

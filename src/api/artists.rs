@@ -14,11 +14,8 @@ use crate::{
 use serde_json::{Value, json};
 
 impl YTMusic {
-    /// Открывает страницу исполнителя по `browse_id` из поиска.
-    ///
-    /// Передай ответ в [`Self::get_artist_songs`], чтобы открыть список песен. Для альбомов
-    /// передай `albums.browse_id` и `albums.params` в [`Self::get_artist_albums`]. Для подписки
-    /// нужен `channel_id` исполнителя.
+    /// Loads the artist page, including the initial songs and release sections. Keep the page to
+    /// request additional songs.
     pub async fn get_artist(&self, channel_id: &str) -> Result<ArtistPage> {
         let id = channel_id.strip_prefix("MPLA").unwrap_or(channel_id);
         check_id(id, "channel ID")?;
@@ -77,11 +74,8 @@ impl YTMusic {
         Ok(page)
     }
 
-    /// Открывает расширенный список песен из ответа [`Self::get_artist`].
-    ///
-    /// Если ссылки нет, вернет `songs.results` без запроса. Если раздела нет, список пуст.
-    /// `Some(0)` оставляет первую страницу. `None` загружает все доступные страницы.
-    /// Последняя страница приходит целиком. Сервис может показать только часть песен.
+    /// Loads songs from an artist page, following continuations up to the requested limit. Without
+    /// a section link, returns the initial results.
     pub async fn get_artist_songs(
         &self,
         artist: &ArtistPage,
@@ -133,11 +127,9 @@ impl YTMusic {
         Ok(tracks)
     }
 
-    /// Загружает альбомы или синглы из выбранного раздела исполнителя.
-    ///
-    /// Возьми `channel_id` и `params` из полей `browse_id` и `params` одного раздела. Для
-    /// `order` подходит подпись из меню сортировки на языке клиента. Регистр не важен. `None`
-    /// оставляет исходный порядок.
+    /// Loads albums or singles. Use `browse_id` and `params` from the same shelf. The optional
+    /// sort label is matched case-insensitively in the client's language. `None` keeps the
+    /// original order.
     pub async fn get_artist_albums(
         &self,
         channel_id: &str,
@@ -223,10 +215,8 @@ pub(super) fn artist_albums(rows: &[Value]) -> Result<Vec<Album>> {
 }
 
 impl YTMusic {
-    /// Подписывает текущий аккаунт на исполнителя.
-    ///
-    /// Возьми `channel_id` из ответа `get_artist`. Состояние подписки можно проверить по полю
-    /// `subscribed` при повторном запросе страницы.
+    /// Subscribes the current account to an artist using its channel ID. Check the returned
+    /// status.
     pub async fn subscribe_artist(&self, id: &str) -> Result<Change> {
         check_id(id, "channel ID")?;
         self.change("subscription/subscribe", &json!({"channelIds":[id]}))
@@ -234,10 +224,7 @@ impl YTMusic {
             .map(Change::from)
     }
 
-    /// Отменяет подписки на перечисленные каналы.
-    ///
-    /// Передай срез ID каналов. Для одного исполнителя достаточно `&[channel_id]`. Обнови
-    /// `get_library_subscriptions`, чтобы проверить результат.
+    /// Unsubscribes from the given artist channels in one request. The ID list must be nonempty.
     pub async fn unsubscribe_artists(&self, ids: &[&str]) -> Result<Change> {
         if ids.is_empty() {
             return Err(Error::Invalid("channel IDs"));

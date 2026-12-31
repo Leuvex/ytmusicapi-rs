@@ -13,11 +13,8 @@ use crate::{
 use crate::{Feedback, SongDetails, Track, WriteStatus, content::string};
 
 impl YTMusic {
-    /// Читает историю прослушиваний текущего аккаунта.
-    ///
-    /// Поле `played` содержит подпись группы, например «Сегодня». Для удаления записи нужен ее
-    /// `feedback_token`. Если сервис прислал пустую группу истории, метод возвращает
-    /// `Error::Format`.
+    /// Reads listening history for the signed-in account. An unavailable history page returns
+    /// [`Error::Format`].
     pub async fn get_history(&self) -> Result<Vec<Track>> {
         self.require_auth()?;
         let data = self.browse("FEmusic_history").await?;
@@ -38,15 +35,14 @@ impl YTMusic {
         Ok(out)
     }
 
-    /// Удаляет выбранные прослушивания из истории.
-    ///
-    /// Собери `feedback_token` из нужных строк `get_history`. Для двух прослушиваний одного
-    /// трека токены могут различаться. Проверь `is_processed` у каждой позиции.
+    /// Removes history entries using their feedback tokens. Keep the returned results in service
+    /// order.
     pub async fn remove_history_items(&self, tokens: &[&str]) -> Result<Vec<Feedback>> {
         self.edit_song_library_status(tokens).await
     }
 
-    /// Записывает прослушивание и возвращает итог с кодом HTTP без адреса запроса.
+    /// Records a play from a full song response and returns the HTTP outcome without the request
+    /// URL.
     pub async fn record_history(&self, song: &SongDetails) -> Result<WriteStatus> {
         let code = self.add_history_item(song).await?.status();
         Ok(if code.is_success() {
@@ -56,10 +52,9 @@ impl YTMusic {
         })
     }
 
-    /// Добавляет прослушивание в историю аккаунта.
-    ///
-    /// Передай полный ответ `get_song` с полем `raw`. Проверь `status()` у полученного
-    /// HTTP-ответа. При успешной записи сервис может вернуть `204` без тела.
+    /// Records one play using playback data from [`Self::get_song`]. The raw HTTP response may
+    /// contain a private URL. Use [`Self::record_history`] for a status only. Call just one method
+    /// per play.
     pub async fn add_history_item(&self, song: &SongDetails) -> Result<reqwest::Response> {
         self.require_auth()?;
         let raw = song.raw["playbackTracking"]["videostatsPlaybackUrl"]["baseUrl"]

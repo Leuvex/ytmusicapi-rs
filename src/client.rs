@@ -10,25 +10,27 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
+// Fixed desktop identity for the web request flow. This is a compatibility default.
 pub(crate) const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0";
 
-/// Настройки одного клиента. Передай их в `YTMusic::with_options`.
+/// Settings for one [`YTMusic`] client. Pass them to [`YTMusic::with_options`] or use
+/// [`YTMusic::builder`].
 pub struct ClientOptions<'a> {
-    /// Язык интерфейса, например `ru`. По умолчанию `en`.
+    /// Interface language, such as `fr`. Defaults to `en`.
     pub language: &'a str,
-    /// Код страны, например `US`. По умолчанию страну определяет сервис.
+    /// Two-letter country code, such as `US`. The service chooses the region by default.
     pub region: Option<&'a str>,
-    /// Таймаут одного HTTP-запроса, по умолчанию 30 секунд.
+    /// Timeout per HTTP request. Defaults to 30 seconds.
     pub timeout: Duration,
-    /// Данные входа или `None` для гостя.
+    /// Account credentials, or `None` for public access.
     pub session: Option<crate::Session>,
-    /// ID профиля для действий от имени канала бренда (`onBehalfOfUser`).
+    /// Brand channel ID for requests made on behalf of a user (`onBehalfOfUser`).
     pub user: Option<&'a str>,
-    /// Адрес прокси для запросов клиента.
+    /// Proxy URL for client requests.
     pub proxy: Option<&'a str>,
-    /// Настройки `reqwest`. Клиент задает свой таймаут и User-Agent, запрещает редиректы и
-    /// автоматические повторы.
+    /// Custom HTTP settings. The client overrides the timeout and user agent and disables
+    /// redirects and automatic retries.
     pub http: Option<reqwest::ClientBuilder>,
 }
 
@@ -46,8 +48,63 @@ impl Default for ClientOptions<'_> {
     }
 }
 
-/// Клиент YouTube Music. Сохраняет соединения между вызовами. Для отдельного аккаунта
-/// создай свой экземпляр.
+impl<'a> ClientOptions<'a> {
+    /// Sets the interface language.
+    #[must_use]
+    pub fn language(mut self, language: &'a str) -> Self {
+        self.language = language;
+        self
+    }
+
+    /// Overrides the country chosen by the service.
+    #[must_use]
+    pub fn region(mut self, region: &'a str) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    /// Sets the timeout for each HTTP request.
+    #[must_use]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Uses this session for authenticated requests.
+    #[must_use]
+    pub fn session(mut self, session: crate::Session) -> Self {
+        self.session = Some(session);
+        self
+    }
+
+    /// Selects the brand channel from an account switcher entry.
+    #[must_use]
+    pub fn user(mut self, user: &'a str) -> Self {
+        self.user = Some(user);
+        self
+    }
+
+    /// Routes requests through this proxy URL.
+    #[must_use]
+    pub fn proxy(mut self, proxy: &'a str) -> Self {
+        self.proxy = Some(proxy);
+        self
+    }
+
+    /// Starts with custom HTTP settings. Client safety policies still apply.
+    #[must_use]
+    pub fn http(mut self, http: reqwest::ClientBuilder) -> Self {
+        self.http = Some(http);
+        self
+    }
+
+    /// Validates the settings and builds the client without sending a request.
+    pub fn build(self) -> Result<YTMusic> {
+        YTMusic::with_options(self)
+    }
+}
+
+/// A reusable YouTube Music client. Use a separate client for each account.
 pub struct YTMusic {
     pub(crate) session: Option<crate::Session>,
     pub(crate) http: reqwest::Client,
@@ -57,20 +114,28 @@ pub struct YTMusic {
 }
 
 impl YTMusic {
-    /// Создает гостевой клиент с языком `en` и таймаутом 30 секунд.
+    /// Starts a fluent configuration with the same defaults as [`Self::new`].
     ///
-    /// Создай клиент один раз и передавай `&YTMusic` в функции. Сведения о посетителе клиент
-    /// получит при первом запросе.
+    /// ```
+    /// use ytmusicapi::YTMusic;
+    /// let yt = YTMusic::builder().language("fr").region("FR").build()?;
+    /// # Ok::<(), ytmusicapi::Error>(())
+    /// ```
+    pub fn builder<'a>() -> ClientOptions<'a> {
+        ClientOptions::default()
+    }
+
+    /// Creates a guest client with English labels and a 30-second timeout. Visitor data is fetched
+    /// on demand. Reuse the client across requests.
     pub fn new() -> Result<Self> {
         Self::with_options(ClientOptions::default())
     }
 
-    /// Создает клиент с выбранным языком, регионом и сессией.
-    ///
-    /// Незаполненные поля возьми из `Default::default()`. Если код языка или региона не
-    /// поддерживается, метод вернет `Error::Invalid` до первого запроса.
+    /// Creates a client from explicit settings. Use `..Default::default()` for the remaining
+    /// fields. Unsupported language and region codes return [`Error::Invalid`] before any request.
     pub fn with_options(options: ClientOptions<'_>) -> Result<Self> {
         let labels = locale::labels(options.language)?;
+        // WEB_REMIX uses the web build tag 1.YYYYMMDD.01.00, estimated from the UTC date.
         let date = time::OffsetDateTime::now_utc()
             .date()
             .to_string()

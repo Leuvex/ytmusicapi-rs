@@ -21,10 +21,7 @@ fn episodes(rows: &[Value]) -> Result<Vec<Value>> {
 }
 
 impl YTMusic {
-    /// Открывает канал с подкастами по ID канала.
-    ///
-    /// В ответе есть название `name` и обложки `thumbnails`. При наличии раздела `episodes`
-    /// возьми из него `params` для запроса выпусков.
+    /// Loads a podcast channel and its initial sections.
     pub async fn get_channel(&self, channel_id: &str) -> Result<Profile> {
         let data = self.browse(channel_id).await?;
         let header = &data["header"]["musicVisualHeaderRenderer"];
@@ -36,10 +33,7 @@ impl YTMusic {
         parse(result, "podcast.channel")
     }
 
-    /// Загружает выпуски из раздела канала.
-    ///
-    /// Передай ID канала и `episodes.params` из `get_channel`. Это одна страница выпусков
-    /// канала. Для списка выпусков одного шоу используй `get_podcast`.
+    /// Loads channel episodes using the browse ID and parameters from the same section.
     pub async fn get_channel_episodes(
         &self,
         channel_id: &str,
@@ -48,10 +42,7 @@ impl YTMusic {
         self.user_grid(channel_id, params, EPISODE, episode).await
     }
 
-    /// Загружает описание шоу и список выпусков.
-    ///
-    /// Подходит ID плейлиста с префиксом `MPSP` или без него. Выпуски находятся в `episodes`,
-    /// признак сохранения в `saved`. При `limit: None` клиент читает все доступные страницы.
+    /// Loads a show and its episodes. The `MPSP` prefix is optional. Use `None` for all pages.
     pub async fn get_podcast(&self, playlist_id: &str, limit: Option<usize>) -> Result<Podcast> {
         let id = playlist_id.strip_prefix("MPSP").unwrap_or(playlist_id);
         check_id(id, "podcast ID")?;
@@ -78,10 +69,8 @@ impl YTMusic {
         parse(out, "podcast")
     }
 
-    /// Читает подборку выпусков и возвращает их в `episodes`.
-    ///
-    /// `None` открывает личную подборку новых выпусков `RDPN` и требует входа. Для другой
-    /// подборки передай `Some(playlist_id)`.
+    /// Loads episodes from a playlist. `None` selects the signed-in user's new episodes feed,
+    /// which may be unavailable for some accounts.
     pub async fn get_episodes_playlist(&self, playlist_id: Option<&str>) -> Result<EpisodeList> {
         let id = self.readable_playlist(playlist_id.unwrap_or("RDPN"))?;
         let data = self.browse(&format!("VL{id}")).await?;
@@ -115,11 +104,8 @@ impl YTMusic {
         parse(out, "episode.list")
     }
 
-    /// Открывает один выпуск по `video_id` или ID с префиксом `MPED`.
-    ///
-    /// В `description` могут быть фрагменты с `text`, `url` и позицией `seconds`. Если
-    /// описания нет, список пуст. В `progress_percentage` хранится прогресс
-    /// прослушивания.
+    /// Loads an episode by video ID, with or without `MPED`, including available playback
+    /// information.
     pub async fn get_episode(&self, video_id: &str) -> Result<Episode> {
         let id = video_id.strip_prefix("MPED").unwrap_or(video_id);
         check_id(id, "episode ID")?;

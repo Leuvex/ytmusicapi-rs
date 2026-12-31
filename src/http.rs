@@ -60,13 +60,16 @@ fn cover_upload_id(headers: &reqwest::header::HeaderMap, target: &str) -> Option
     (url.as_str() == target).then_some(id)
 }
 
+// Guest site and API requests use the same YouTube consent cookie value.
+pub(crate) const GUEST_COOKIE: &str = "SOCS=CAI";
+
 pub(crate) const MUSIC_ORIGIN: &str = "https://music.youtube.com";
 
 impl YTMusic {
     pub(crate) async fn site(&self) -> Result<&Site> {
         self.site
             .get_or_try_init(|| async {
-                let html = send(self.http.get(MUSIC_ORIGIN).header("Cookie", "SOCS=CAI"))
+                let html = send(self.http.get(MUSIC_ORIGIN).header("Cookie", GUEST_COOKIE))
                     .await?
                     .text()
                     .await?;
@@ -159,6 +162,7 @@ impl YTMusic {
             .date()
             .to_string()
             .replace('-', "");
+        // The main YouTube WEB context uses client number 1 and the 2.YYYYMMDD.00.00 build tag.
         let version = format!("2.{date}.00.00");
         context["client"]["clientName"] = "WEB".into();
         context["client"]["clientVersion"] = json!(version);
@@ -251,6 +255,7 @@ impl YTMusic {
 
     pub(crate) async fn send_playback(&self, raw: &str) -> Result<reqwest::Response> {
         let mut url = Self::playback_url(raw)?;
+        // Playback tracking v2 uses a 16-character cpn. Each character uses six random bits.
         const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
         let cpn: String = rand::random::<[u8; 16]>()
             .into_iter()
@@ -266,6 +271,7 @@ impl YTMusic {
     }
 
     pub(crate) async fn upload_cover(&self, image: Vec<u8>) -> Result<String> {
+        // The WEB_REMIX cover uploader sends numeric client ID 67 and API format version 1.
         let url = format!("{MUSIC_ORIGIN}/playlist_image_upload/playlist_custom_thumbnail");
         let mut headers = self.headers().await?;
         headers.insert(
@@ -311,6 +317,7 @@ impl YTMusic {
         // The response can be JSON served with a text/html content type.
         let mut bytes = Vec::new();
         while let Some(chunk) = upload.chunk().await? {
+            // Local memory bound for the upload acknowledgement, independent of the image limit.
             if bytes.len() + chunk.len() > 1024 * 1024 {
                 return Err(Error::Format("cover upload response"));
             }

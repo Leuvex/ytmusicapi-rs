@@ -102,3 +102,24 @@ async fn recap_distinguishes_empty_results_from_invalid_data_and_expired_session
     assert!(matches!(yt.get_recap().await, Err(Error::Http(403))));
     assert_eq!(server.await.unwrap().len(), responses.len());
 }
+
+#[tokio::test]
+async fn recap_details_keep_localized_notices_and_direct_music_shelves_in_one_read() {
+    let data = sections(json!([
+        {"messageRenderer":{"text":{"runs":[{"text":"One "},{"text":"notice"}]}}},
+        {"itemSectionRenderer":{"contents":[
+            {"linearLayoutViewModel":{"items":[{"basicContentViewModel":{"paragraphs":[
+                {"text":{"content":"Zwei"}},{"text":{"simpleText":"三"}},{"text":{"content":" "}}
+            ]}}]}},
+            {"gridShelfViewModel":{"contents":[card("skip","Recommendation")]}}
+        ]}},
+        {"horizontalShelfViewModel":{"items":[card("annual","Year")]}}
+    ]))
+    .to_string();
+    let (yt, server) = signed(&[&data]).await;
+    let recap = yt.get_recap_details().await.unwrap();
+    assert_eq!(recap.messages, ["One notice", "Zwei", "三"]);
+    assert_eq!(recap.playlists.len(), 1);
+    assert_eq!(recap.playlists[0].playlist_id, "annual");
+    assert_eq!(server.await.unwrap().len(), 1);
+}

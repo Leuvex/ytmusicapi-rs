@@ -14,10 +14,7 @@ use crate::{Playlist, Profile, Track, cards::parse};
 use serde_json::{Value, json};
 
 impl YTMusic {
-    /// Открывает публичный профиль по ID канала.
-    ///
-    /// В `name` хранится имя владельца. Из разделов `playlists` и `videos` возьми `results`
-    /// для показа или `params` для отдельного запроса.
+    /// Loads a public channel profile and its available sections.
     pub async fn get_user(&self, channel_id: &str) -> Result<Profile> {
         let data = self.browse(channel_id).await?;
         let name = title(&data["header"]["musicVisualHeaderRenderer"])["text"]
@@ -28,10 +25,7 @@ impl YTMusic {
         parse(out, "user")
     }
 
-    /// Показывает доступные плейлисты профиля.
-    ///
-    /// Передай ID канала и `playlists.params` из `get_user`. Метод возвращает карточки с
-    /// первой страницы раздела.
+    /// Lists a profile's public playlists. Use the ID and parameters from its playlist section.
     pub async fn get_user_playlists(
         &self,
         channel_id: &str,
@@ -41,10 +35,7 @@ impl YTMusic {
             .await
     }
 
-    /// Показывает видео из публичного профиля.
-    ///
-    /// Используй ID канала и `videos.params` из `get_user`. Для запроса сведений о видео
-    /// возьми `video_id` из карточки.
+    /// Lists a profile's public videos. Use the ID and parameters from its video section.
     pub async fn get_user_videos(&self, channel_id: &str, params: &str) -> Result<Vec<Track>> {
         self.user_grid(channel_id, params, TILE, |v| Ok(video(v)))
             .await

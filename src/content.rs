@@ -14,21 +14,21 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
-/// Раздел на главной, в рекомендациях или в подборке по жанру.
+/// A section on the home page, in recommendations or on a genre page.
 pub struct Section {
-    /// Заголовок раздела, если он есть.
+    /// Optional section heading.
     pub title: Option<String>,
-    /// Содержимое раздела в порядке показа.
+    /// Contents in display order.
     pub contents: SectionContents,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(untagged)]
-/// Карточки одного раздела или текстовый блок.
+/// The cards or text displayed in a section.
 pub enum SectionContents {
-    /// Список карточек. Набор полей зависит от типа записи.
+    /// Cards in service order. Fields depend on the card type.
     Items(Vec<Card>),
-    /// Текст раздела, например описание.
+    /// A block of text, such as a description.
     Text(String),
 }
 

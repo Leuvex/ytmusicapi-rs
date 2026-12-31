@@ -39,8 +39,8 @@ fn authors<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<MusicRef>
     })
 }
 
-/// Одна позиция смешанной выдачи. `Track` означает, что формат записи неизвестен.
-/// Для неизвестного вида сохраняется исходная карточка сервиса. Не записывай ее в журнал.
+/// One mixed result. `Track` has an unspecified media type. `Unknown` retains the original card,
+/// which may contain private data.
 #[derive(Clone, PartialEq, Serialize)]
 #[serde(tag = "resultType", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -59,7 +59,7 @@ pub enum Card {
 }
 
 impl Card {
-    /// Возвращает общие поля песни, клипа или трека без уточнения формата.
+    /// Borrows the common track fields of a song, video or unclassified track.
     pub fn track(&self) -> Option<&Track> {
         match self {
             Self::Song(t) | Self::Video(t) | Self::Track(t) => Some(t),
@@ -90,7 +90,7 @@ impl Card {
     }
 }
 
-/// Ссылка на исполнителя или альбом. ID может отсутствовать.
+/// A reference to an artist, album or channel.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MusicRef {
@@ -98,7 +98,7 @@ pub struct MusicRef {
     pub id: Option<String>,
 }
 
-/// Обложка в одном из доступных размеров.
+/// One image size and any additional fields supplied by the service.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Thumbnail {
@@ -109,7 +109,7 @@ pub struct Thumbnail {
     pub extra: serde_json::Map<String, Value>,
 }
 
-/// Фрагмент описания со ссылкой или меткой времени.
+/// A fragment of a description with an optional link.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TextRun {
@@ -118,7 +118,7 @@ pub struct TextRun {
     pub seconds: Option<u64>,
 }
 
-/// Токены добавления и удаления из медиатеки.
+/// Tokens for adding an item to the library or removing it.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LibraryTokens {
@@ -126,7 +126,7 @@ pub struct LibraryTokens {
     pub remove: Option<String>,
 }
 
-/// Токены закрепления и открепления записи.
+/// Tokens for pinning or unpinning an item.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PinTokens {
@@ -134,7 +134,7 @@ pub struct PinTokens {
     pub unpin: Option<String>,
 }
 
-/// Голосование за позицию совместного плейлиста.
+/// A user's vote and the net score of a playlist entry.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Vote {
@@ -142,7 +142,8 @@ pub struct Vote {
     pub status: Option<String>,
 }
 
-/// Песня или клип. У недоступной позиции может отсутствовать даже `video_id`. `set_video_id` различает повторы в плейлисте.
+/// A song or video. Unavailable entries may lack a `video_id`. The `set_video_id` distinguishes
+/// repeated occurrences in a playlist.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Track {
@@ -183,7 +184,7 @@ pub struct Track {
     pub browse_id: Option<String>,
 }
 
-/// Карточка исполнителя или профиля. Для открытия страницы нужен `browse_id`.
+/// An artist or channel card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Artist {
@@ -203,7 +204,7 @@ pub struct Artist {
     pub trend: Option<String>,
 }
 
-/// Альбом. Поле `tracks` заполняется при открытии альбома, включая личные загрузки.
+/// An album or release. A summary may omit the track list.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Album {
@@ -238,7 +239,7 @@ pub struct Album {
     pub release_date: Option<String>,
 }
 
-/// Участники совместного плейлиста.
+/// People contributing to a shared playlist.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Collaborators {
@@ -247,7 +248,7 @@ pub struct Collaborators {
     pub avatars: Vec<Thumbnail>,
 }
 
-/// Плейлист. В списках доступны краткие сведения, `get_playlist` загружает также треки.
+/// A playlist. The number of loaded tracks can differ from the service's total.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Playlist {
@@ -278,18 +279,27 @@ pub struct Playlist {
     pub year: Option<String>,
 }
 
-/// Годовая или сезонная подборка YouTube Music из персональных итогов.
+/// Music playlists and localized notices from a single Recap page.
+#[derive(Clone, Default, PartialEq, Serialize)]
+pub struct Recap {
+    /// Confirmed music playlists in display order.
+    pub playlists: Vec<RecapPlaylist>,
+    /// Service notices and summary paragraphs. Keep personal information out of logs.
+    pub messages: Vec<String>,
+}
+
+/// An annual or seasonal Recap playlist.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RecapPlaylist {
-    /// Название и период в том виде, в котором их показывает YouTube.
+    /// Display title, including the period when provided.
     pub title: String,
-    /// Идентификатор для [`crate::YTMusic::get_playlist`].
+    /// Identifier accepted by [`crate::YTMusic::get_playlist`].
     pub playlist_id: String,
-    /// Прямая ссылка на плейлист в YouTube Music.
+    /// Direct YouTube Music playlist URL.
     pub url: String,
 }
 
-/// Плейлист, предложенный для добавления трека.
+/// One destination offered by the add-to-playlist menu.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlaylistChoice {
@@ -299,7 +309,8 @@ pub struct PlaylistChoice {
     pub is_editable: Option<bool>,
 }
 
-/// Очередь с возможными ссылками на текст и рекомендации. Вторая версия хранится в `Track::counterpart`.
+/// A playback queue with optional lyrics and related-page IDs. An alternate version may be
+/// available in [`Track::counterpart`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Queue {
@@ -310,7 +321,7 @@ pub struct Queue {
     pub tracks: Vec<Track>,
 }
 
-/// Краткая карточка подкаста.
+/// A podcast card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PodcastSummary {
@@ -323,7 +334,7 @@ pub struct PodcastSummary {
     pub category: Option<String>,
 }
 
-/// Выпуск в списке или выдаче поиска.
+/// An episode in a list or search result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EpisodeSummary {
@@ -344,7 +355,7 @@ pub struct EpisodeSummary {
     pub category: Option<String>,
 }
 
-/// Страница шоу со списком выпусков.
+/// A show page and its loaded episodes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Podcast {
@@ -358,7 +369,7 @@ pub struct Podcast {
     pub episodes: Vec<EpisodeSummary>,
 }
 
-/// Выпуск подкаста с описанием и прогрессом.
+/// An episode page with playback details.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Episode {
@@ -375,7 +386,7 @@ pub struct Episode {
     pub description: Vec<TextRun>,
 }
 
-/// Плейлист с выпусками подкастов.
+/// A playlist containing podcast episodes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EpisodeList {
@@ -395,7 +406,8 @@ pub struct EpisodeList {
     pub collaborators: Option<Collaborators>,
 }
 
-/// Страница исполнителя. Список `songs.results` содержит первые треки, `get_artist_songs` открывает продолжение.
+/// An artist page. Load more than the initial `songs.results` with
+/// [`crate::YTMusic::get_artist_songs`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ArtistPage {
@@ -423,7 +435,7 @@ pub struct ArtistPage {
     pub episodes: Shelf<EpisodeSummary>,
 }
 
-/// Открытая страница пользователя или канала.
+/// A public profile and its visible sections.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Profile {
@@ -441,7 +453,7 @@ pub struct Profile {
     pub singles: Shelf<Album>,
 }
 
-/// Предложенный запрос и признак автоматической замены.
+/// A proposed or applied correction to the original query.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchCorrection {
@@ -449,7 +461,7 @@ pub struct SearchCorrection {
     pub applied: bool,
 }
 
-/// Подсказка поиска. Для удаления передай список в `remove_search_suggestions`.
+/// A search suggestion, optionally drawn from the user's history.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Suggestion {
@@ -460,7 +472,7 @@ pub struct Suggestion {
     pub feedback_token: Option<String>,
 }
 
-/// Кнопка жанра или настроения.
+/// A mood or genre button and its request parameters.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Mood {
@@ -468,7 +480,7 @@ pub struct Mood {
     pub params: String,
 }
 
-/// Подборка треков с ID плейлиста.
+/// A ranked collection of tracks.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RankedTracks {
@@ -477,7 +489,7 @@ pub struct RankedTracks {
     pub items: Vec<Track>,
 }
 
-/// Доступные разделы обзора музыки.
+/// Sections available on the Explore page.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Explore {
@@ -493,7 +505,7 @@ pub struct Explore {
     pub trending: Option<RankedTracks>,
 }
 
-/// Выбранная страна и доступные коды регионов.
+/// Selected chart region and available alternatives.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Countries {
@@ -502,7 +514,7 @@ pub struct Countries {
     pub options: Vec<String>,
 }
 
-/// Чарты страны. Набор подборок зависит от региона и сессии.
+/// Regional charts. Available sections vary by region.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Charts {
@@ -521,7 +533,7 @@ pub struct Charts {
     pub languages: Vec<Playlist>,
 }
 
-/// Сведения о текущем аккаунте.
+/// Details of the active account.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AccountInfo {
@@ -530,7 +542,7 @@ pub struct AccountInfo {
     pub account_photo_url: String,
 }
 
-/// Профиль из списка переключения аккаунтов.
+/// A profile offered by the account switcher.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Account {
@@ -541,7 +553,7 @@ pub struct Account {
     pub is_selected: Option<bool>,
 }
 
-/// Раздел с участниками записи.
+/// One credit section for a recording.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Credit {
@@ -550,7 +562,7 @@ pub struct Credit {
     pub data: Vec<String>,
 }
 
-/// Участники записи по роли.
+/// Contributors and metadata sources for a recording.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Credits {
@@ -562,7 +574,7 @@ pub struct Credits {
     pub other_sections: Vec<Credit>,
 }
 
-/// Список на странице пользователя или исполнителя и параметры для продолжения.
+/// A section with initial results and optional parameters for loading more.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Shelf<T> {
@@ -571,7 +583,7 @@ pub struct Shelf<T> {
     pub results: Vec<T>,
 }
 
-/// Результаты поиска с проверкой исправлений.
+/// Search results with the original query and optional correction.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SearchResults {
     pub query: String,
@@ -579,8 +591,8 @@ pub struct SearchResults {
     pub results: Vec<Card>,
 }
 
-/// Данные плеера. `status` может отличаться от `OK`, даже если HTTP-запрос успешен.
-/// `raw` сохраняет данные потоков и воспроизведения. Не записывай их в журнал.
+/// Player response. HTTP success does not guarantee playable media. Keep `raw` private because it
+/// can contain stream and playback data.
 #[derive(Clone)]
 pub struct SongDetails {
     pub status: String,
@@ -591,7 +603,7 @@ pub struct SongDetails {
     pub raw: Value,
 }
 
-/// Строка текста с началом и концом в миллисекундах.
+/// One line with start and end times in milliseconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LyricLine {
     pub text: String,
@@ -600,7 +612,7 @@ pub struct LyricLine {
     pub id: i64,
 }
 
-/// Текст песни. Если у любой строки нет меток, клиент возвращает обычный текст.
+/// Plain or time-synchronized lyrics with an optional source.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lyrics {
     Plain {
@@ -613,7 +625,7 @@ pub enum Lyrics {
     },
 }
 
-/// Результат разбора ссылки.
+/// A YouTube or YouTube Music link resolved to its target.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(
     tag = "resultType",
@@ -637,13 +649,13 @@ pub enum Link {
     },
 }
 
-/// Параметры для изменения рекомендаций. Читай через `get_tasteprofile`.
+/// Artist preferences and the values needed to update them.
 #[derive(Clone, Default)]
 pub struct TasteProfile {
     pub artists: Vec<TasteArtist>,
 }
 
-/// Исполнитель в предложениях. Значения формы остаются внутри клиента.
+/// An artist offered by the preferences page.
 #[derive(Clone)]
 pub struct TasteArtist {
     pub name: String,
@@ -651,8 +663,7 @@ pub struct TasteArtist {
     pub(crate) impression: Option<String>,
 }
 
-/// Ответ на изменение данных. Отсутствие статуса не подтверждает выполнение.
-/// `raw` содержит дополнительные поля сервиса. Не записывай ответ в журнал.
+/// Result of an account change. A missing status does not confirm success. Keep `raw` out of logs.
 #[derive(Clone)]
 pub struct Change {
     pub status: Option<String>,
@@ -668,7 +679,8 @@ impl From<Value> for Change {
     }
 }
 
-/// Итог изменения плейлиста. У каждой добавленной позиции своя пара ID.
+/// Playlist edit response. Inspect `status` and the optional per-entry confirmations in `added`.
+/// Keep invitation tokens private.
 #[derive(Clone, Default)]
 pub struct PlaylistEdit {
     pub status: Option<String>,
@@ -677,7 +689,7 @@ pub struct PlaylistEdit {
     pub raw: Value,
 }
 
-/// Позиция плейлиста. Оба ID обязательны для удаления.
+/// One playlist occurrence, identified by both the video and its position-specific ID.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistEntry {
@@ -712,7 +724,7 @@ impl TryFrom<&Track> for PlaylistEntry {
     }
 }
 
-/// Ответ на каждую отправленную команду истории или медиатеки.
+/// Result for an individual feedback action.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Feedback {

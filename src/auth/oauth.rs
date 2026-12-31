@@ -18,7 +18,7 @@ use tokio::{
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const CODE_URL: &str = "https://www.youtube.com/o/oauth2/device/code";
 
-/// Данные приложения Google и HTTP-клиент для входа и обновления токенов.
+/// Google application credentials and the HTTP client used for authorization and refresh.
 pub struct OAuthCredentials {
     client_id: String,
     client_secret: String,
@@ -26,12 +26,12 @@ pub struct OAuthCredentials {
 }
 
 #[derive(Deserialize)]
-/// Одноразовый код и адрес страницы, где пользователь подтверждает вход в Google.
+/// A temporary code and the page where the user authorizes the device.
 pub struct DeviceCode {
-    /// Код, который пользователь вводит на странице Google.
+    /// Code to enter on Google's verification page.
     pub user_code: String,
     #[serde(alias = "verification_uri")]
-    /// Адрес страницы подтверждения входа.
+    /// URL of the verification page.
     pub verification_url: String,
     device_code: String,
     expires_in: u64,
@@ -41,18 +41,14 @@ pub struct DeviceCode {
 }
 
 impl OAuthCredentials {
-    /// Настраивает вход по коду устройства для своего приложения Google.
-    ///
-    /// Возьми ID и секрет OAuth-клиента типа TVs and Limited Input devices. Не добавляй секрет
-    /// в исходники. Для начала входа вызови `get_code`.
+    /// Configures Google device authorization. Use a client for TVs and limited-input devices.
+    /// Keep the secret out of source control and call [`Self::get_code`] to start.
     pub fn new(id: &str, secret: &str) -> Result<Self> {
         Self::with_http(id, secret, Client::builder())
     }
 
-    /// Создает OAuth-клиент со своими настройками `reqwest`.
-    ///
-    /// Передай `reqwest::ClientBuilder`, например с корпоративным прокси. Настройки действуют
-    /// только для OAuth. Для запросов к YouTube Music настрой `ClientOptions::http` отдельно.
+    /// Uses a custom HTTP client builder for OAuth, for example to configure a proxy. Set
+    /// [`crate::ClientOptions::http`] separately for YouTube Music requests.
     pub fn with_http(id: &str, secret: &str, builder: reqwest::ClientBuilder) -> Result<Self> {
         if id.is_empty() || secret.is_empty() {
             return Err(Error::Invalid("OAuth credentials"));
@@ -95,10 +91,8 @@ impl OAuthCredentials {
         Ok(data)
     }
 
-    /// Запрашивает одноразовый код входа.
-    ///
-    /// Покажи пользователю `verification_url` и `user_code`. Затем передай весь `DeviceCode` в
-    /// `setup_oauth`. Код действует ограниченное время.
+    /// Requests a short-lived code. Show `verification_url` and `user_code` to the user, then pass
+    /// the entire [`DeviceCode`] to [`Self::setup_oauth`].
     pub async fn get_code(&self) -> Result<DeviceCode> {
         let data = self
             .request(
@@ -109,10 +103,8 @@ impl OAuthCredentials {
         serde_json::from_value(data).map_err(|_| Error::OAuth("invalid device code"))
     }
 
-    /// Ждет подтверждения входа и возвращает сессию.
-    ///
-    /// Метод забирает `self` и `code`. При истечении срока запроси новый код. Чтобы прервать
-    /// ожидание, отмени задачу. Сохрани полученную сессию вызовом `save`.
+    /// Waits for authorization and consumes both credentials and code. Cancel the task to stop
+    /// waiting. Request a new code after expiration. Persist the session with [`Session::save`].
     pub async fn setup_oauth(self, code: DeviceCode) -> Result<Session> {
         let deadline = code
             .issued
@@ -121,6 +113,7 @@ impl OAuthCredentials {
         if deadline <= Instant::now() {
             return Err(Error::OAuth("expired_token"));
         }
+        // RFC 8628 section 3.5: default to five seconds and add five on each slow_down.
         let mut interval = code.interval.unwrap_or(5).max(1);
         let poll = async {
             loop {
@@ -151,6 +144,7 @@ impl OAuthCredentials {
 
     pub(super) async fn access(&self, token: &mut Value) -> Result<HeaderValue> {
         let expiry = token["expires_at"].as_i64().unwrap_or_default();
+        // Allow one minute of clock skew and network latency before expiration.
         if expiry < time::OffsetDateTime::now_utc().unix_timestamp() + 60 {
             let refresh = refresh_token(token)?;
             let mut next = self
@@ -209,10 +203,9 @@ fn bearer(token: &Value) -> Result<HeaderValue> {
 }
 
 impl Session {
-    /// Создает сессию из объекта JSON с токенами и данных OAuth-клиента.
-    ///
-    /// Обязательны `access_token` и `refresh_token`. Поле `expires_at` содержит время в
-    /// секундах Unix. При отсутствии срока клиент запросит обновление перед обращением к API.
+    /// Builds a session from `access_token`, `refresh_token` and application credentials.
+    /// `expires_at` is a Unix timestamp in seconds. Without it, the client refreshes the token
+    /// before the next API request.
     pub(super) fn oauth(token: Value, credentials: OAuthCredentials) -> Result<Self> {
         bearer(&token)?;
         refresh_token(&token)?;

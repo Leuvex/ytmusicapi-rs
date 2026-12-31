@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::{io::Write, path::Path};
 use tokio::sync::Mutex;
 
-/// Данные входа одного аккаунта. Для гостевого режима сессия не нужна.
+/// Credentials for one account. Guest requests do not require a session.
 pub struct Session {
     headers: HeaderMap,
     browser: bool,
@@ -31,10 +31,8 @@ fn secret(s: &str) -> Result<HeaderValue> {
 }
 
 impl Session {
-    /// Читает сессию из файла JSON.
-    ///
-    /// Для браузерного входа передай `None`. Для файла OAuth передай `Some(credentials)` с
-    /// данными того же приложения. Чтение файла синхронное.
+    /// Reads a JSON file synchronously. Pass `None` for browser credentials or the original
+    /// application's credentials for OAuth.
     pub fn from_file(
         path: impl AsRef<Path>,
         credentials: Option<OAuthCredentials>,
@@ -42,10 +40,8 @@ impl Session {
         Self::from_json(&std::fs::read_to_string(path)?, credentials)
     }
 
-    /// Разбирает сессию из строки JSON в памяти.
-    ///
-    /// Для заголовков нужен объект со строковыми значениями. Если в нем есть `refresh_token`,
-    /// передай данные приложения вторым аргументом.
+    /// Parses an in-memory JSON object of string headers. A `refresh_token` requires the
+    /// application's OAuth credentials.
     pub fn from_json(json: &str, credentials: Option<OAuthCredentials>) -> Result<Self> {
         let data: Value = serde_json::from_str(json).map_err(|_| Error::Invalid("session JSON"))?;
         if data.get("refresh_token").is_some() {
@@ -65,10 +61,8 @@ impl Session {
         Self::validated(headers)
     }
 
-    /// Собирает сессию из `reqwest::header::HeaderMap`.
-    ///
-    /// Клиент оставляет только разрешенные заголовки. При `Authorization: Bearer ...` он
-    /// удаляет cookie. Такой токен придется обновлять самостоятельно.
+    /// Keeps only supported request headers. A supplied bearer token replaces cookies and must be
+    /// refreshed by the caller.
     pub fn from_headers(headers: HeaderMap) -> Result<Self> {
         let mut clean = HeaderMap::new();
         for (key, value) in &headers {
@@ -101,10 +95,8 @@ impl Session {
         })
     }
 
-    /// Записывает сессию в JSON и заменяет файл по указанному пути.
-    ///
-    /// На Unix новый файл получает права `0600`. Каталог должен существовать. Файл содержит
-    /// секреты в открытом виде, храни его вне проекта.
+    /// Replaces the destination with a plaintext JSON session file. The parent directory must
+    /// exist. The file gets mode `0600` on Unix. Store it outside the project.
     pub async fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
@@ -149,10 +141,8 @@ pub(crate) fn check_login(data: &Value) -> Result<()> {
 }
 
 impl YTMusic {
-    /// Возвращает ссылку на текущую сессию или `None` у гостя.
-    ///
-    /// Наличие сессии не гарантирует, что она еще действует. Для проверки входа вызови
-    /// `get_account_info`. Для записи обновленных токенов вызови `save` у сессии.
+    /// Returns the current session, if any. Use [`Self::get_account_info`] to check that it still
+    /// works and [`Session::save`] to persist refreshed tokens.
     pub fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }
@@ -165,10 +155,8 @@ impl YTMusic {
         self.session.as_ref().is_some_and(|s| s.browser)
     }
 
-    /// Собирает базовые заголовки запроса.
-    ///
-    /// Если нет ID посетителя, клиент запросит его у сайта. Заголовки могут содержать cookie
-    /// или переданный вручную токен. Не выводи их в журнал.
+    /// Builds base headers, fetching a visitor ID if necessary. Headers may contain cookies or a
+    /// bearer token. Never log them.
     pub async fn base_headers(&self) -> Result<HeaderMap> {
         self.base_headers_for(self.session(), crate::http::MUSIC_ORIGIN)
             .await
@@ -182,7 +170,7 @@ impl YTMusic {
         let mut headers = session.map(|s| s.headers.clone()).unwrap_or_default();
         headers.insert(ORIGIN, secret(origin)?);
         if !headers.contains_key(COOKIE) {
-            headers.insert(COOKIE, HeaderValue::from_static("SOCS=CAI"));
+            headers.insert(COOKIE, HeaderValue::from_static(crate::http::GUEST_COOKIE));
         }
         if !headers.contains_key("x-goog-visitor-id") {
             headers.insert("x-goog-visitor-id", secret(&self.site().await?.visitor)?);
@@ -190,10 +178,8 @@ impl YTMusic {
         Ok(headers)
     }
 
-    /// Готовит заголовки с авторизацией для текущего запроса.
-    ///
-    /// Для браузерного входа клиент вычисляет подпись, для OAuth при необходимости обновляет
-    /// токен. Не сохраняй полученные заголовки для последующих запросов.
+    /// Builds headers for one request. Signs browser requests or refreshes OAuth credentials when
+    /// needed. Do not cache these headers.
     pub async fn headers(&self) -> Result<HeaderMap> {
         self.headers_for(crate::http::MUSIC_ORIGIN).await
     }

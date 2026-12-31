@@ -1095,3 +1095,131 @@ async fn playlist_sort_orders_use_distinct_fixed_and_dynamic_actions() {
         assert_eq!(body["actions"], json!([expected]));
     }
 }
+
+fn move_entries() -> [PlaylistEntry; 2] {
+    ["one", "two"].map(|id| PlaylistEntry {
+        video_id: "song".into(),
+        set_video_id: id.into(),
+    })
+}
+
+fn copy_response(entries: &[PlaylistEntry]) -> String {
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            json!({"playlistEditVideoAddedResultData":{
+                "videoId":e.video_id,"setVideoId":e.set_video_id
+            }})
+        })
+        .collect();
+    json!({"status":"STATUS_SUCCEEDED","playlistEditResults":rows}).to_string()
+}
+
+#[tokio::test]
+async fn move_validates_the_entire_selection_before_copying() {
+    let (addr, offline) = watch_connections();
+    let yt = client(addr, "ru", Some(browser()), None);
+    let mut entries = move_entries();
+    for (src, dst, items) in [
+        ("PL", "VLPL", &entries[..]),
+        ("A", "B", &[][..]),
+        ("A", " ", &entries[..]),
+    ] {
+        assert!(matches!(
+            yt.move_playlist_items(src, dst, items).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    for bad in ["one", " "] {
+        entries[1].set_video_id = bad.into();
+        assert!(matches!(
+            yt.move_playlist_items("A", "B", &entries).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    offline();
+}
+
+#[tokio::test]
+async fn move_never_removes_after_a_missing_mismatched_or_repeated_confirmation() {
+    let entries = move_entries();
+    let mut wrong = entries.clone();
+    wrong[1].video_id = "different".into();
+    let mut duplicate = entries.clone();
+    duplicate[1] = duplicate[0].clone();
+    let (yt, server) = signed(&[
+        r#"{"status":"STATUS_FAILED"}"#,
+        "{}",
+        "500",
+        "drop",
+        &copy_response(&entries[..1]),
+        &copy_response(&wrong),
+        &copy_response(&duplicate),
+        r#"{"status":"STATUS_SUCCEEDED","playlistEditResults":[{},{}]}"#,
+    ])
+    .await;
+    for i in 0..8 {
+        let error = yt
+            .move_playlist_items("A", "B", &entries)
+            .await
+            .unwrap_err();
+        if i == 0 {
+            assert!(matches!(error, Error::Rejected));
+        } else {
+            assert!(matches!(error, Error::UnknownOutcome));
+        }
+    }
+    let calls = server.await.unwrap();
+    assert!(calls.iter().all(|(_, body)| body["playlistId"] == "B"));
+}
+
+#[tokio::test]
+async fn move_reports_destination_ids_even_when_removal_is_unconfirmed() {
+    let entries = move_entries();
+    let copies = ["new1", "new2"].map(|id| PlaylistEntry {
+        video_id: "song".into(),
+        set_video_id: id.into(),
+    });
+    let added = copy_response(&copies);
+    let (yt, server) = signed(&[
+        &added,
+        r#"{"status":"STATUS_SUCCEEDED"}"#,
+        &added,
+        r#"{"status":"DENIED"}"#,
+        &added,
+        "drop",
+        &added,
+        "{}",
+    ])
+    .await;
+    for i in 0..4 {
+        let result = yt
+            .move_playlist_items("VLfrom", "VLto", &entries)
+            .await
+            .unwrap();
+        match result {
+            PlaylistMove::Moved { added } => {
+                assert_eq!(i, 0);
+                assert_eq!(added, copies);
+            }
+            PlaylistMove::RemovalFailed { added, error } => {
+                assert_eq!(added, copies);
+                assert!(matches!(
+                    (i, error),
+                    (1, Error::Rejected) | (2 | 3, Error::UnknownOutcome)
+                ));
+            }
+            _ => panic!("unexpected move result"),
+        }
+    }
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 8);
+    for pair in calls.as_chunks::<2>().0 {
+        assert_eq!(pair[0].1["playlistId"], "to");
+        assert_eq!(pair[1].1["playlistId"], "from");
+        for (i, e) in entries.iter().enumerate() {
+            assert_eq!(pair[0].1["actions"][i]["addedVideoId"], e.video_id);
+            assert_eq!(pair[1].1["actions"][i]["setVideoId"], e.set_video_id);
+        }
+    }
+}

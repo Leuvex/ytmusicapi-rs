@@ -12,13 +12,12 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-/// Кнопка из заголовка главной страницы. Для выбора используй ее позицию в
-/// [`Pager::home_filters`]. Параметры запроса остаются внутри клиента.
+/// A filter from the home feed. Request parameters stay with the pager.
 #[derive(serde::Serialize)]
 pub struct HomeFilter {
-    /// Название на языке интерфейса YouTube Music.
+    /// Localized filter label.
     pub title: String,
-    /// Сервис отметил эту подборку как выбранную.
+    /// Whether the service marked this filter as active.
     pub selected: bool,
     #[serde(skip)]
     browse_id: Option<String>,
@@ -58,19 +57,15 @@ fn home_filter(row: &Value) -> Option<HomeFilter> {
 }
 
 impl YTMusic {
-    /// Загружает разделы главной страницы в порядке показа.
-    ///
-    /// `limit` задает число разделов, а не треков. Клиент сохраняет последнюю страницу
-    /// целиком. В `SectionContents` могут быть карточки или текст.
+    /// Loads complete home pages until the section limit is reached or the feed ends. The result
+    /// may exceed the limit.
     pub async fn get_home(&self, limit: usize) -> Result<Vec<Section>> {
         let mut feed = self.get_home_page().await?;
         feed.fill(limit).await?;
         Ok(feed.items)
     }
 
-    /// Загружает первую страницу главной без автоматического продолжения.
-    /// В `items` лежат разделы. Получи кнопки через [`Pager::home_filters`],
-    /// а для продолжения вызови [`Pager::next_page`].
+    /// Loads the first home page. Inspect [`Pager::home_filters`] without sending another request.
     pub async fn get_home_page(&self) -> Result<Pager<'_, Section>> {
         self.home_page(None).await
     }
@@ -105,17 +100,13 @@ impl YTMusic {
 }
 
 impl Pager<'_, Section> {
-    /// Возвращает фильтры из первого ответа главной без дополнительного запроса.
-    /// Порядок сохраняется при переходе на следующую страницу. Список может быть пустым.
+    /// Returns the current home filters. Keep their original indices when displaying a subset.
     pub fn home_filters(&self) -> &[HomeFilter] {
         &self.home_filters
     }
 
-    /// Открывает подборку по позиции в [`Self::home_filters`] или общую ленту при `None`.
-    ///
-    /// Позиции начинаются с нуля. Неверная позиция вызывает [`Error::Invalid`].
-    /// Повторный выбор активной кнопки не отправляет запрос. При ошибке текущая страница
-    /// и ее продолжение сохраняются. После смены подборки прочитай фильтры заново.
+    /// Selects a home filter by zero-based index, or restores the main feed for `None`.
+    /// Selecting the active filter makes no request. Read the filters again after a change.
     pub async fn apply_home_filter(&mut self, index: Option<usize>) -> Result<()> {
         let filter = match index {
             Some(i) => Some(

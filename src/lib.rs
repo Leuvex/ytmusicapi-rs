@@ -1,15 +1,14 @@
 //! Asynchronous Rust client for YouTube Music.
 //!
-//! Создай один [`YTMusic`] для нескольких запросов. Поиск по каталогу доступен
-//! без входа. Для работы со своей медиатекой передай [`Session`] в [`ClientOptions`].
+//! Reuse one [`YTMusic`] client across requests. Public searches work without signing in.
+//! Supply a [`Session`] in [`ClientOptions`] for access to a personal library.
 //!
-//! Поиск возвращает список [`Card`], плейлисты содержат [`Track`], а плеер и очередь
-//! возвращают [`SongDetails`] и [`Queue`]. Результаты владеют своими данными.
+//! Results own their data. Search returns [`Card`] values, playlists contain [`Track`] values,
+//! and the player and queue endpoints return [`SongDetails`] and [`Queue`].
 //!
-//! ## Поиск и главная страница
+//! ## Search and home feed
 //!
-//! Независимые запросы можно запустить одновременно. Если нужны только названия
-//! нескольких разделов, ограничь вывод после получения страницы.
+//! Run independent requests concurrently. Limit the displayed items after loading each page.
 //!
 //! ```no_run
 //! use ytmusicapi::{Filter, Result, SearchOptions, YTMusic};
@@ -37,10 +36,9 @@
 //! }
 //! ```
 //!
-//! ## Создание плейлиста
+//! ## Create a playlist
 //!
-//! Передай путь к файлу сессии первым аргументом. При каждом запуске пример
-//! создает новый закрытый плейлист.
+//! Pass the session file path as the first argument. Each run creates a new private playlist.
 //!
 //! ```no_run
 //! use ytmusicapi::{ClientOptions, Result, Session, YTMusic};
@@ -54,13 +52,13 @@
 //!         session: Some(Session::from_file(path, None)?),
 //!         ..Default::default()
 //!     })?;
-//!     let playlist = yt.create_playlist("В дорогу", "", Default::default()).await?;
+//!     let playlist = yt.create_playlist("Road trip", "", Default::default()).await?;
 //!     println!("{playlist}");
 //!     Ok(())
 //! }
 //! ```
 //!
-//! См. также [`SearchOptions`], [`PlaylistOptions`] и [`Error`].
+//! See also [`SearchOptions`], [`PlaylistOptions`] and [`Error`].
 
 // Rust port by Max (Leuvex)
 // SPDX-License-Identifier: MIT

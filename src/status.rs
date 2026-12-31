@@ -1,4 +1,4 @@
-//! Коды из ответов сервиса. Варианты `Unknown` сохраняют исходные значения.
+//! Typed service codes. Each `Unknown` variant preserves the original value.
 // SPDX-License-Identifier: MIT
 
 use crate::{
@@ -6,7 +6,7 @@ use crate::{
     Vote,
 };
 
-/// Статус воспроизведения, включая недоступность и требование входа.
+/// Playback availability reported by the player.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Playability {
@@ -35,7 +35,7 @@ impl From<&str> for Playability {
     }
 }
 
-/// Результат изменения на стороне сервиса. Неизвестный статус не подтверждает запись.
+/// Outcome of an account or playlist change.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ChangeStatus {
@@ -58,7 +58,7 @@ impl From<&str> for ChangeStatus {
     }
 }
 
-/// Голос пользователя за запись плейлиста.
+/// The current user's vote on a playlist entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum VoteStatus {
@@ -79,7 +79,7 @@ impl From<&str> for VoteStatus {
     }
 }
 
-/// Оценка из ответа. Для изменения оценки используй [`crate::LikeStatus`].
+/// Rating returned by the service. Use [`crate::LikeStatus`] to change it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Rating {
@@ -100,7 +100,7 @@ impl From<&str> for Rating {
     }
 }
 
-/// Доступ из ответа. Для изменения доступа используй [`crate::PrivacyStatus`].
+/// Visibility returned by the service. Use [`crate::PrivacyStatus`] when editing a playlist.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Visibility {
@@ -121,7 +121,7 @@ impl From<&str> for Visibility {
     }
 }
 
-/// Тип записи из настроек воспроизведения.
+/// Media type reported by a playback endpoint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum VideoType {
@@ -144,7 +144,7 @@ impl From<&str> for VideoType {
     }
 }
 
-/// Изменение позиции в чарте.
+/// Movement in a chart.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ChartTrend {
@@ -165,7 +165,7 @@ impl From<&str> for ChartTrend {
     }
 }
 
-/// Тип страницы в медиатеке.
+/// Kind of artist or channel in the library.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ArtistKind {
@@ -184,7 +184,7 @@ impl From<&str> for ArtistKind {
     }
 }
 
-/// Вид релиза. Неизвестная локализованная подпись остаётся без изменений.
+/// Release type derived from a localized label. Unknown labels are preserved.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum AlbumKind {
@@ -196,91 +196,105 @@ pub enum AlbumKind {
 }
 
 impl SongDetails {
+    /// Returns the playback status, preserving unfamiliar status codes.
     pub fn status(&self) -> Playability {
         self.status.as_str().into()
     }
 }
 
 impl Change {
+    /// Returns the write status when supplied. Only `Succeeded` confirms success.
     pub fn status(&self) -> Option<ChangeStatus> {
         self.status.as_deref().map(Into::into)
     }
 }
 
 impl PlaylistEdit {
+    /// Returns the write status when supplied. Only `Succeeded` confirms success.
     pub fn status(&self) -> Option<ChangeStatus> {
         self.status.as_deref().map(Into::into)
     }
 }
 
 impl Vote {
+    /// Returns the current user's vote when supplied.
     pub fn status(&self) -> Option<VoteStatus> {
         self.status.as_deref().map(Into::into)
     }
 }
 
 impl Track {
+    /// Returns the rating reported by the service, if present.
     pub fn like_status(&self) -> Option<Rating> {
         self.like_status.as_deref().map(Into::into)
     }
 
+    /// Returns the media type reported by the playback endpoint, if present.
     pub fn video_type(&self) -> Option<VideoType> {
         self.video_type.as_deref().map(Into::into)
     }
 
+    /// Returns chart movement, if this entry has a ranking.
     pub fn trend(&self) -> Option<ChartTrend> {
         self.trend.as_deref().map(Into::into)
     }
 }
 
 impl Album {
+    /// Interprets the localized release type and preserves unknown labels.
     pub fn kind(&self) -> Option<AlbumKind> {
         self.kind.as_deref().map(crate::locale::album_kind)
     }
 
+    /// Returns the rating reported by the service, if present.
     pub fn like_status(&self) -> Option<Rating> {
         self.like_status.as_deref().map(Into::into)
     }
 }
 
 impl Playlist {
+    /// Returns the visibility reported by the service, if present.
     pub fn privacy(&self) -> Option<Visibility> {
         self.privacy.as_deref().map(Into::into)
     }
 }
 
 impl EpisodeList {
+    /// Returns the visibility reported by the service, if present.
     pub fn privacy(&self) -> Option<Visibility> {
         self.privacy.as_deref().map(Into::into)
     }
 }
 
 impl EpisodeSummary {
+    /// Returns the media type reported by the playback endpoint, if present.
     pub fn video_type(&self) -> Option<VideoType> {
         self.video_type.as_deref().map(Into::into)
     }
 }
 
 impl Artist {
+    /// Returns chart movement, if this entry has a ranking.
     pub fn trend(&self) -> Option<ChartTrend> {
         self.trend.as_deref().map(Into::into)
     }
 
+    /// Returns the kind of channel represented by this card.
     pub fn kind(&self) -> Option<ArtistKind> {
         self.kind.as_deref().map(Into::into)
     }
 }
 
-/// Итог HTTP-запроса с кодом ответа. После приёма файла обработка может продолжаться.
+/// HTTP outcome of a history or upload request. Processing may continue after acceptance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-#[must_use = "проверь итог записи перед повтором"]
+#[must_use = "check the write outcome before retrying"]
 pub enum WriteStatus {
-    /// Запрос принят: для истории 2xx, для загрузки 200 после отправки файла.
+    /// The history endpoint returned 2xx or the final upload returned 200.
     Accepted(u16),
-    /// Сервер ответил кодом 4xx.
+    /// The server returned a 4xx status.
     Rejected(u16),
-    /// Код не подтверждает итог операции. Перед повтором проверь данные аккаунта.
+    /// The response did not confirm success or rejection. Check the account before retrying.
     Unconfirmed(u16),
 }
 

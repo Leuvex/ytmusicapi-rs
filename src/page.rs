@@ -191,10 +191,10 @@ impl Cursor {
 
 type Parser<T> = Box<dyn Fn(&[Value]) -> Result<Vec<T>> + Send + Sync>;
 
-/// Текущая страница и продолжение исходного запроса. Клиент должен жить дольше списка.
-/// Для другого поискового запроса создай новый список.
+/// A page of results tied to the client and the original request. Start a new pager for a
+/// different query.
 pub struct Pager<'a, T> {
-    /// Элементы текущей страницы в порядке сервиса.
+    /// Current items in service order.
     pub items: Vec<T>,
     pub(crate) client: &'a YTMusic,
     pub(crate) home_filters: Box<[HomeFilter]>,
@@ -226,16 +226,13 @@ impl<'a, T> Pager<'a, T> {
         }
     }
 
-    /// Есть ли указатель на следующую страницу. Запрос не отправляется.
-    /// Даже при `true` сервис может вернуть пустую страницу.
+    /// Checks for a continuation without making a request. The next page may still be empty.
     pub fn has_next(&self) -> bool {
         !self.pending.is_empty()
     }
 
-    /// Загружает следующую непустую страницу и заменяет `items`. Возвращает `true` при замене.
-    ///
-    /// В конце списка возвращает `false`, оставляя последнюю страницу на месте.
-    /// При ошибке чтения можно повторить вызов. Повтор ключа продолжения вызывает
+    /// Loads the next nonempty page and replaces `items` on success. Returns `false` at the end
+    /// and leaves the last page intact. A failed read can be retried. Repeated tokens return
     /// [`Error::PaginationLoop`].
     pub async fn next_page(&mut self) -> Result<bool> {
         if let Some(items) = self.more().await? {

@@ -12,12 +12,9 @@ use crate::{
 use serde_json::json;
 
 impl YTMusic {
-    /// Разбирает ссылку YouTube или YouTube Music. Вход не нужен.
-    ///
-    /// Прямые ID разбираются локально. Для `@имени`, `/c/` и `/user/` клиент отправляет
-    /// путь без параметров в `navigation/resolve_url` на YouTube Music.
-    /// Варианты [`Link`]: `Video`, `Playlist`, `Album` и `Channel`.
-    /// Для видео внутри плейлиста сохраняются и `video_id`, и `playlist_id`.
+    /// Resolves a public YouTube or YouTube Music URL. Direct IDs are parsed locally. For handles,
+    /// `/c/` and `/user/`, only the path is sent to `navigation/resolve_url`. Video links can
+    /// retain both a video and a playlist ID.
     pub async fn resolve_url(&self, url: &str) -> Result<Link> {
         let invalid = || Error::Invalid("YouTube URL");
         let link = reqwest::Url::parse(url).map_err(|_| invalid())?;
