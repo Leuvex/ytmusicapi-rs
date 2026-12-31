@@ -1,0 +1,392 @@
+//! Playback queue tests.
+
+// Rust port by Max (Leuvex)
+// SPDX-License-Identifier: MIT
+// Verify radio continuation tokens, related content, and the handling of
+// unplayable tracks in the queue.
+
+use super::*;
+
+#[tokio::test]
+async fn radio_follows_radio_tokens_and_skips_unplayable_items() {
+    let row = json!({"playlistPanelVideoRenderer":{"videoId":"A","title":{"runs":[{"text":"Track"}]},
+        "navigationEndpoint":{"watchEndpoint":{"playlistId":"PLx"}}}});
+    let panel = json!({"contents":[row,{"playlistPanelVideoRenderer":{"unplayableText":{}}}],
+        "continuations":[{"nextRadioContinuationData":{"continuation":"next"}}]});
+    let tabs = json!([{"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":panel}}}}},
+        {"tabRenderer":{"endpoint":{"browseEndpoint":{"browseId":"other","browseEndpointContextSupportedConfigs":{
+            "browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_TRACK_RELATED"}}}}}}]);
+    let first = json!({"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{
+        "watchNextTabbedResultsRenderer":{"tabs":tabs}
+    }}}})
+    .to_string();
+    let next = json!({"continuationContents":{"playlistPanelContinuation":{"contents":[row]}}})
+        .to_string();
+    let (yt, server) = mock(&[&first, &next, &first]).await;
+    assert!(matches!(
+        yt.get_watch_playlist(Default::default()).await,
+        Err(Error::Invalid("video_id or playlist_id"))
+    ));
+    let out = yt
+        .get_watch_playlist(WatchOptions {
+            video_id: Some("A"),
+            radio: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(out.related.as_deref(), Some("other"));
+    assert_eq!(out.tracks.len(), 2);
+    yt.get_watch_playlist(WatchOptions {
+        playlist_id: Some("VLPLx"),
+        shuffle: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let calls = server.await.unwrap();
+    assert_eq!(calls[0].1["playlistId"], "RDAMVMA");
+    assert_eq!(calls[0].1["params"], "wAEB");
+    assert_eq!(calls[2].1["playlistId"], "PLx");
+    assert!(calls[1].0.ends_with("continuation=next"));
+}
+
+#[tokio::test]
+async fn summaries_match_ids_and_preserve_missing_and_repeated_tracks() {
+    let song = json!({
+        "videoId":"A","title":{"runs":[{"text":"Track A"}]},
+        "longBylineText":{"runs":[{"text":"Artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}}]},
+        "lengthText":{"runs":[{"text":"3:14"}]},
+        "thumbnail":{"thumbnails":[{"url":"cover"}]}
+    });
+    let response = json!({"queueDatas":[
+        {"content":{"playlistPanelVideoRenderer":{"videoId":"C","title":{"runs":[{"text":"Track C"}]}}}},
+        {"content":{"playlistPanelVideoWrapperRenderer":{"primaryRenderer":{"playlistPanelVideoRenderer":song}}}},
+        {"content":{"playlistPanelVideoRenderer":{"videoId":"D","unplayableText":{}}}},
+        {"content":{"playlistPanelVideoRenderer":{"videoId":"other"}}}
+    ]}).to_string();
+    let (yt, server) = mock(&[&response]).await;
+    assert!(yt.get_song_summaries(&[]).await.unwrap().is_empty());
+    let tracks = yt
+        .get_song_summaries(&["A", "B", "A", "C", "D"])
+        .await
+        .unwrap();
+    let a = tracks[0].as_ref().unwrap();
+    assert_eq!(a.video_id.as_deref(), Some("A"));
+    assert_eq!(a.title.as_deref(), Some("Track A"));
+    assert_eq!(
+        a.artists,
+        [MusicRef {
+            name: Some("Artist".into()),
+            id: Some("UC1".into())
+        }]
+    );
+    assert_eq!(a.duration.as_deref(), Some("3:14"));
+    assert_eq!(a.thumbnails[0].url.as_deref(), Some("cover"));
+    assert!(tracks[1].is_none());
+    assert_eq!(tracks[0], tracks[2]);
+    assert_eq!(tracks[3].as_ref().unwrap().video_id.as_deref(), Some("C"));
+    assert!(tracks[4].is_none());
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "/youtubei/v1/music/get_queue?alt=json");
+    assert_eq!(calls[0].1["videoIds"], json!(["A", "B", "C", "D"]));
+}
+
+#[tokio::test]
+async fn summaries_batch_unique_ids_before_sending() {
+    let ids: Vec<_> = (0..100).map(|i| format!("id{i}")).collect();
+    for n in [1usize, 49, 50, 51, 100] {
+        let mut input: Vec<_> = ids[..n].iter().map(String::as_str).collect();
+        input.push("id0");
+        let replies = [
+            r#"{"queueDatas":[{"content":{"playlistPanelVideoRenderer":{"videoId":"id0"}}}]}"#,
+            r#"{"queueDatas":[{"content":{"playlistPanelVideoRenderer":{"videoId":"id50"}}}]}"#,
+        ];
+        let (yt, server) = mock(&replies[..n.div_ceil(50)]).await;
+        let tracks = yt.get_song_summaries(&input).await.unwrap();
+        assert_eq!(tracks.len(), input.len());
+        assert_eq!(tracks[0].as_ref().unwrap().video_id.as_deref(), Some("id0"));
+        assert_eq!(tracks[n], tracks[0]);
+        if n > 50 {
+            assert_eq!(
+                tracks[50].as_ref().unwrap().video_id.as_deref(),
+                Some("id50")
+            );
+        }
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), n.div_ceil(50));
+        for ((_, body), chunk) in calls.iter().zip(ids[..n].chunks(50)) {
+            assert_eq!(body["videoIds"], json!(chunk));
+        }
+    }
+}
+
+#[tokio::test]
+async fn summaries_reject_invalid_input_and_propagate_batch_errors() {
+    let ids: Vec<_> = (0..51).map(|i| format!("id{i}")).collect();
+    let mut input: Vec<_> = ids.iter().map(String::as_str).collect();
+    let (yt, server) = signed(&["{}", r#"{"queueDatas":[]}"#, "429"]).await;
+    assert!(matches!(
+        yt.get_song_summaries(&[""]).await,
+        Err(Error::Invalid("video_ids"))
+    ));
+    input.push(" ");
+    assert!(matches!(
+        yt.get_song_summaries(&input).await,
+        Err(Error::Invalid(_))
+    ));
+    input.pop();
+    assert!(matches!(
+        yt.get_song_summaries(&input[..1]).await,
+        Err(Error::Format(_))
+    ));
+    assert!(matches!(
+        yt.get_song_summaries(&input).await,
+        Err(Error::Http(429))
+    ));
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+
+pub(super) fn radio_page(chips: Value, rows: Value, tokens: Value) -> String {
+    let queue = json!({"subHeaderChipCloud":{"chipCloudRenderer":{"chips":chips}},
+        "content":{"playlistPanelRenderer":{"contents":rows,"continuations":tokens}}
+    });
+    json!({"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{
+        "watchNextTabbedResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"musicQueueRenderer":queue}}}]}
+    }}}}).to_string()
+}
+
+fn radio_chip(label: &str, selected: bool, target: Value) -> Value {
+    json!({"chipCloudChipRenderer":{"text":{"runs":[{"text":label}]},"isSelected":selected,
+        "navigationEndpoint":{"queueUpdateCommand":{"fetchContentsCommand":{"watchEndpoint":target}}}
+    }})
+}
+
+fn radio_track(id: &str) -> Value {
+    json!({"playlistPanelVideoRenderer":{"videoId":id}})
+}
+
+#[tokio::test]
+async fn radio_filters_replace_queue_and_follow_the_new_continuation_only() {
+    let all = radio_chip("Все", true, Value::Null);
+    let more = radio_chip(
+        "Новинки",
+        false,
+        json!({"playlistId":"RDfresh","params":"fresh+/="}),
+    );
+    let first = radio_page(
+        json!([all, more, radio_chip("Broken", false, json!({}))]),
+        json!([radio_track("old")]),
+        json!([]),
+    );
+    let paired = json!({"playlistPanelVideoWrapperRenderer":{
+        "primaryRenderer":radio_track("new"),
+        "counterpart":[{"counterpartRenderer":radio_track("video")}]
+    }});
+    let changed = radio_page(
+        json!([
+            radio_chip(
+                "Все",
+                false,
+                json!({"playlistId":"RDall","videoId":"seed2"})
+            ),
+            radio_chip("Новинки", true, Value::Null)
+        ]),
+        json!([paired]),
+        json!([
+            {"nextContinuationData":{"continuation":"other"}},
+            {"nextRadioContinuationData":{"continuation":"fresh+/="}}
+        ]),
+    );
+    let next = json!({"continuationContents":{"playlistPanelContinuation":{"contents":[radio_track("second")]}}}).to_string();
+    let (yt, server) = mock(&[&first, &changed, &next, &first]).await;
+    let mut queue = yt
+        .get_watch_playlist_with_filters(WatchOptions {
+            video_id: Some("seed"),
+            radio: true,
+            shuffle: true,
+            limit: 2,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(queue.filters().len(), 2);
+    assert!(queue.filters()[0].selected);
+    assert_eq!(queue.filters()[1].title, "Новинки");
+    assert_eq!(queue.playlist.tracks[0].video_id.as_deref(), Some("old"));
+    queue.apply_filter(0).await.unwrap();
+    assert!(matches!(
+        queue.apply_filter(2).await,
+        Err(Error::Invalid(_))
+    ));
+    queue.apply_filter(1).await.unwrap();
+    assert!(queue.filters()[1].selected);
+    assert_eq!(queue.playlist.playlist_id.as_deref(), Some("RDfresh"));
+    let tracks = &queue.playlist.tracks;
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0].video_id.as_deref(), Some("new"));
+    assert_eq!(
+        tracks[0].counterpart.as_ref().unwrap().video_id.as_deref(),
+        Some("video")
+    );
+    assert!(tracks[1].counterpart.is_none());
+    assert_eq!(tracks[1].video_id.as_deref(), Some("second"));
+    queue.apply_filter(0).await.unwrap();
+    assert_eq!(queue.playlist.tracks[0].video_id.as_deref(), Some("old"));
+    let calls = server.await.unwrap();
+    assert_eq!(calls[0].1["params"], "wAEB");
+    assert_eq!(calls[1].1["videoId"], "seed");
+    assert_eq!(calls[1].1["playlistId"], "RDfresh");
+    assert_eq!(calls[1].1["params"], "fresh+/=");
+    assert_eq!(calls[2].1, calls[1].1);
+    assert!(calls[2].0.ends_with("continuation=fresh%2B%2F%3D"));
+    assert_eq!(calls[3].1["videoId"], "seed2");
+    assert_eq!(calls[3].1["playlistId"], "RDall");
+    assert!(calls[3].1.get("params").is_none());
+}
+
+#[tokio::test]
+async fn missing_radio_filters_preserve_the_original_queue_and_shuffle() {
+    let first = radio_page(Value::Null, json!([radio_track("one")]), json!([]));
+    let (yt, server) = mock(&[&first, &first]).await;
+    let options = WatchOptions {
+        playlist_id: Some("VLPL1"),
+        shuffle: true,
+        ..Default::default()
+    };
+    let plain = yt.get_watch_playlist(options).await.unwrap();
+    let mut queue = yt.get_watch_playlist_with_filters(options).await.unwrap();
+    assert_eq!(queue.playlist, plain);
+    assert!(queue.filters().is_empty());
+    assert!(matches!(
+        queue.apply_filter(0).await,
+        Err(Error::Invalid(_))
+    ));
+    let calls = server.await.unwrap();
+    assert_eq!(calls[1].1, calls[0].1);
+    assert_eq!(calls[0].1["params"], "wAEB8gECKAE%3D");
+}
+
+#[tokio::test]
+async fn failed_radio_change_preserves_previous_queue_and_selected_filter() {
+    let first = radio_page(
+        json!([
+            radio_chip("All", true, Value::Null),
+            radio_chip(
+                "Discover",
+                false,
+                json!({"playlistId":"RD2","params":"new"})
+            )
+        ]),
+        json!([radio_track("kept")]),
+        json!([]),
+    );
+    let changed = radio_page(
+        json!([]),
+        json!([radio_track("replacement")]),
+        json!([{"nextContinuationData":{"continuation":"more"}}]),
+    );
+    let (yt, server) = mock(&[&first, &changed, "429", &changed, &changed]).await;
+    let mut queue = yt
+        .get_watch_playlist_with_filters(WatchOptions {
+            video_id: Some("v"),
+            limit: 3,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(queue.apply_filter(1).await, Err(Error::Http(429))));
+    assert!(queue.filters()[0].selected);
+    assert_eq!(queue.playlist.tracks[0].video_id.as_deref(), Some("kept"));
+    assert!(matches!(queue.apply_filter(1).await, Err(Error::Format(_))));
+    assert_eq!(queue.playlist.tracks[0].video_id.as_deref(), Some("kept"));
+    assert_eq!(server.await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn filtered_radio_handles_inline_tokens_and_cycles() {
+    let marker = json!({"continuationItemRenderer":{"continuationEndpoint":{
+        "continuationCommand":{"token":"next"}
+    }}});
+    let first = radio_page(
+        json!([radio_chip("More", false, json!({"playlistId":"RD3"}))]),
+        json!([]),
+        json!([]),
+    );
+    let changed = radio_page(json!([]), json!([radio_track("A"), marker]), json!([]));
+    let more = json!({"continuationContents":{"playlistPanelContinuation":{"contents":[radio_track("B"),marker]}}}).to_string();
+    let (yt, server) = mock(&[&first, &changed, &more]).await;
+    let mut queue = yt
+        .get_watch_playlist_with_filters(WatchOptions {
+            video_id: Some("seed"),
+            limit: 4,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        queue.apply_filter(0).await,
+        Err(Error::PaginationLoop)
+    ));
+    assert!(queue.playlist.tracks.is_empty());
+    let calls = server.await.unwrap();
+    assert!(calls[2].0.starts_with("/youtubei/v1/next?"));
+    assert!(calls[2].0.ends_with("continuation=next"));
+    assert_eq!(calls[2].1["playlistId"], "RD3");
+}
+
+#[tokio::test]
+async fn reliability_radio_skips_unavailable_page_and_keeps_the_radio_token() {
+    let tokens = |key: &str| json!([{"nextContinuationData":{"continuation":"wrong"}},{"nextRadioContinuationData":{"continuation":key}}]);
+    let first = radio_page(json!([]), json!([radio_track("one")]), tokens("radio1"));
+    let middle = json!({"continuationContents":{"playlistPanelContinuation":{
+        "contents":[{"playlistPanelVideoRenderer":{"unplayableText":{}}}],
+        "continuations":tokens("radio2")
+    }}})
+    .to_string();
+    let last=json!({"continuationContents":{"playlistPanelContinuation":{"contents":[radio_track("two")]}}}).to_string();
+    let (yt, server) = mock(&[&first, &middle, &last]).await;
+    let playlist = yt
+        .get_watch_playlist(WatchOptions {
+            video_id: Some("seed"),
+            radio: true,
+            limit: 2,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(playlist.tracks[1].video_id.as_deref(), Some("two"));
+    let calls = server.await.unwrap();
+    assert!(calls[1].0.ends_with("continuation=radio1"));
+    assert!(calls[2].0.ends_with("continuation=radio2"));
+}
+
+#[tokio::test]
+async fn reliability_radio_rejects_malformed_items_before_replacing_the_queue() {
+    let first = radio_page(
+        json!([radio_chip("Select", false, json!({"playlistId":"RD1"}))]),
+        json!([radio_track("kept")]),
+        json!([]),
+    );
+    let broken = radio_page(
+        json!([]),
+        json!([{"playlistPanelVideoWrapperRenderer":{"primaryRenderer":{}}}]),
+        json!([]),
+    );
+    let empty = radio_page(json!([]), json!([]), json!([]));
+    let (yt, server) = mock(&[&first, &broken, &empty]).await;
+    let mut queue = yt
+        .get_watch_playlist_with_filters(WatchOptions {
+            video_id: Some("v"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(queue.apply_filter(0).await, Err(Error::Format(_))));
+    assert_eq!(queue.playlist.tracks[0].video_id.as_deref(), Some("kept"));
+    queue.apply_filter(0).await.unwrap();
+    assert!(queue.playlist.tracks.is_empty());
+    assert!(queue.filters().is_empty());
+    assert_eq!(server.await.unwrap().len(), 3);
+}

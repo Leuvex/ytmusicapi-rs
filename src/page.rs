@@ -1,0 +1,269 @@
+//! Pagination for YouTube Music responses.
+
+// Rust port by Max (Leuvex)
+// SPDX-License-Identifier: MIT
+// Automatic and manual reads share the same continuation requests and loop checks.
+
+use crate::{Error, HomeFilter, Result, YTMusic};
+use serde_json::{Value, json};
+use std::collections::{HashSet, VecDeque};
+
+pub(crate) fn section_list(response: &Value) -> Result<&Value> {
+    let contents = &response["contents"];
+    let tabs = contents
+        .get("singleColumnBrowseResultsRenderer")
+        .unwrap_or(&contents["twoColumnBrowseResultsRenderer"]);
+    tabs["tabs"][0]["tabRenderer"]["content"]
+        .get("sectionListRenderer")
+        .ok_or(Error::Format("browse.sectionListRenderer"))
+}
+
+pub(crate) fn contents(section: &Value) -> Result<&[Value]> {
+    section["contents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or(Error::Format("section.contents"))
+}
+
+pub(crate) enum Page {
+    Home,
+    Search,
+    Playlist,
+    Grid,
+    Shelf,
+    Suggestions,
+    PlaylistShelf,
+    Queue { radio: bool },
+    Radio,
+}
+
+pub(crate) fn next_token(page: &Value) -> Option<&str> {
+    token_for(page, "nextContinuationData")
+}
+fn token_for<'a>(page: &'a Value, key: &str) -> Option<&'a str> {
+    crate::content::list(&page["continuations"])
+        .iter()
+        .find_map(|entry| {
+            entry[key]["continuation"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+        })
+}
+
+impl Page {
+    pub(crate) fn token(&self, page: &Value) -> Option<String> {
+        if matches!(self, Self::Suggestions) {
+            return token_for(page, "reloadContinuationData")
+                .or_else(|| next_token(page))
+                .map(str::to_owned);
+        }
+        if matches!(self, Self::Radio) {
+            return token_for(page, "nextRadioContinuationData")
+                .or_else(|| next_token(page))
+                .or_else(|| playlist_token(crate::content::list(&page["contents"])))
+                .map(str::to_owned);
+        }
+        let key = if matches!(self, Self::Queue { radio: true }) {
+            "nextRadioContinuationData"
+        } else {
+            "nextContinuationData"
+        };
+        token_for(page, key).map(str::to_owned)
+    }
+}
+
+pub(crate) fn playlist_token(rows: &[Value]) -> Option<&str> {
+    let endpoint = &rows.last()?["continuationItemRenderer"]["continuationEndpoint"];
+    endpoint["continuationCommand"]["token"]
+        .as_str()
+        .or_else(|| {
+            crate::content::list(&endpoint["commandExecutorCommand"]["commands"])
+                .iter()
+                .map(|v| &v["continuationCommand"])
+                .find(|v| v["request"] == "CONTINUATION_REQUEST_TYPE_BROWSE")?["token"]
+                .as_str()
+        })
+        .filter(|token| !token.is_empty())
+}
+
+struct Cursor {
+    kind: Page,
+    token: Option<String>,
+    seen: HashSet<String>,
+}
+
+impl Cursor {
+    fn new(kind: Page, token: Option<String>) -> Self {
+        Self {
+            kind,
+            token,
+            seen: HashSet::new(),
+        }
+    }
+
+    async fn load<T>(
+        &mut self,
+        client: &YTMusic,
+        body: &Value,
+        parse: impl FnOnce(&[Value]) -> Result<Vec<T>>,
+    ) -> Result<Vec<T>> {
+        let Some(token) = self.token.as_deref() else {
+            return Ok(Vec::new());
+        };
+        if self.seen.contains(token) {
+            return Err(Error::PaginationLoop);
+        }
+        let route = match self.kind {
+            Page::Shelf | Page::Suggestions => Some(("browse", "musicShelfContinuation")),
+            Page::PlaylistShelf => Some(("browse", "musicPlaylistShelfContinuation")),
+            Page::Queue { .. } | Page::Radio => Some(("next", "playlistPanelContinuation")),
+            Page::Grid => Some(("browse", "gridContinuation")),
+            Page::Home => Some(("browse", "sectionListContinuation")),
+            Page::Search => Some(("search", "musicShelfContinuation")),
+            Page::Playlist => None,
+        };
+        // These are opaque server tokens. Only URL parameters need query encoding.
+        let response = if let Some((endpoint, _)) = route {
+            client.post(endpoint, body, Some(token)).await?
+        } else {
+            client
+                .post("browse", &json!({"continuation":token}), None)
+                .await?
+        };
+        let (rows, next) = if let Some((_, key)) = route {
+            let page = &response["continuationContents"][key];
+            let rows = page
+                .get("contents")
+                .or_else(|| page.get("items"))
+                .and_then(Value::as_array)
+                .ok_or(Error::Format("continuation.items"))?;
+            (rows, self.kind.token(page))
+        } else {
+            let rows = crate::content::list(&response["onResponseReceivedActions"])
+                .iter()
+                .find_map(|action| action.get("appendContinuationItemsAction"))
+                .and_then(|append| append["continuationItems"].as_array())
+                .ok_or(Error::Format("playlist.continuationItems"))?;
+            (rows, playlist_token(rows).map(str::to_owned))
+        };
+        let items = parse(rows)?;
+        // Commit only after decoding succeeds so a failed or cancelled read can be retried.
+        if let Some(used) = self.token.take() {
+            self.seen.insert(used);
+        }
+        // Deleted, unavailable or filtered cards can fill a whole page.
+        if !items.is_empty()
+            || rows.iter().any(|row| {
+                [
+                    crate::content::TILE,
+                    crate::content::ROW,
+                    "playlistPanelVideoRenderer",
+                    "playlistPanelVideoWrapperRenderer",
+                ]
+                .iter()
+                .any(|key| row.get(*key).is_some())
+            })
+        {
+            self.token = next;
+        }
+        Ok(items)
+    }
+}
+
+type Parser<T> = Box<dyn Fn(&[Value]) -> Result<Vec<T>> + Send + Sync>;
+
+/// Текущая страница и продолжение исходного запроса. Клиент должен жить дольше списка.
+/// Для другого поискового запроса создай новый список.
+pub struct Pager<'a, T> {
+    /// Элементы текущей страницы в порядке сервиса.
+    pub items: Vec<T>,
+    pub(crate) client: &'a YTMusic,
+    pub(crate) home_filters: Box<[HomeFilter]>,
+    body: Value,
+    // A filtered search can have several shelves, each with its own continuation.
+    pending: VecDeque<(Cursor, Parser<T>)>,
+}
+
+impl<'a, T> Pager<'a, T> {
+    pub(crate) fn new(client: &'a YTMusic, body: Value, items: Vec<T>) -> Self {
+        Self {
+            client,
+            body,
+            items,
+            home_filters: Box::default(),
+            pending: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn follow(
+        &mut self,
+        kind: Page,
+        token: Option<String>,
+        parse: impl Fn(&[Value]) -> Result<Vec<T>> + Send + Sync + 'static,
+    ) {
+        if token.is_some() {
+            self.pending
+                .push_back((Cursor::new(kind, token), Box::new(parse)));
+        }
+    }
+
+    /// Есть ли указатель на следующую страницу. Запрос не отправляется.
+    /// Даже при `true` сервис может вернуть пустую страницу.
+    pub fn has_next(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Загружает следующую непустую страницу и заменяет `items`. Возвращает `true` при замене.
+    ///
+    /// В конце списка возвращает `false`, оставляя последнюю страницу на месте.
+    /// При ошибке чтения можно повторить вызов. Повтор ключа продолжения вызывает
+    /// [`Error::PaginationLoop`].
+    pub async fn next_page(&mut self) -> Result<bool> {
+        if let Some(items) = self.more().await? {
+            self.items = items;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn more(&mut self) -> Result<Option<Vec<T>>> {
+        while let Some((cursor, parse)) = self.pending.front_mut() {
+            let items = cursor.load(self.client, &self.body, &*parse).await?;
+            if cursor.token.is_none() {
+                self.pending.pop_front();
+            }
+            if !items.is_empty() {
+                return Ok(Some(items));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) async fn fill(&mut self, limit: usize) -> Result<()> {
+        while self.items.len() < limit {
+            let Some(items) = self.more().await? else {
+                break;
+            };
+            self.items.extend(items);
+        }
+        Ok(())
+    }
+}
+
+impl YTMusic {
+    pub(crate) async fn extend<T>(
+        &self,
+        kind: Page,
+        body: &Value,
+        token: Option<String>,
+        items: &mut Vec<T>,
+        limit: usize,
+        parse: impl Fn(&[Value]) -> Result<Vec<T>>,
+    ) -> Result<()> {
+        let mut cursor = Cursor::new(kind, token);
+        while items.len() < limit && cursor.token.is_some() {
+            items.extend(cursor.load(self, body, &parse).await?);
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,33 @@
+//! YouTube Music API modules and public request types.
+
+// Rust port by Max (Leuvex)
+// SPDX-License-Identifier: MIT
+// Each module implements a group of YTMusic methods. Re-exporting their options
+// and result types here keeps the module layout private to the crate.
+
+mod account;
+mod albums;
+mod artists;
+mod explore;
+mod history;
+mod home;
+mod library;
+mod links;
+mod playlists;
+mod podcasts;
+mod profiles;
+mod recap;
+mod search;
+mod tracks;
+mod uploads;
+mod watch;
+pub use home::HomeFilter;
+pub use library::LibraryOrder;
+pub use playlists::{
+    CreatePlaylist, EditPlaylist, PlaylistOptions, PlaylistSortOrder, PlaylistVoteEditOptions,
+    PrivacyStatus,
+};
+pub use search::{Filter, Scope, SearchOptions};
+pub use tracks::LikeStatus;
+pub use uploads::UploadResult;
+pub use watch::{RadioFilter, RadioQueue, WatchOptions};

@@ -1,0 +1,426 @@
+//! YouTube Music discovery, mood playlists, and charts.
+
+// Rust port by Max (Leuvex)
+// SPDX-License-Identifier: MIT
+// `get_moods_genres` follows the parameters of a category button to load its
+// sections. `get_mood_playlists` selects playlists from those mixed results.
+
+use crate::{
+    Album, Artist, Card, Charts, Countries, EpisodeSummary, Explore, Mood, Playlist, RankedTracks,
+    Track, cards::parse,
+};
+use crate::{
+    Error, Result, Section, SectionContents, YTMusic,
+    content::*,
+    page::{Page, contents, playlist_token, section_list},
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const MIXES: &str = "FEmusic_mixed_for_you";
+const NEW_ALBUMS: &str = "FEmusic_new_releases_albums";
+const NEW_VIDEOS: &str = "FEmusic_new_releases_videos";
+
+impl YTMusic {
+    /// Показывает жанры и настроения, сгруппированные по заголовкам.
+    ///
+    /// У каждой кнопки есть `title` для показа и `params` для запроса подборок. Заголовки
+    /// групп зависят от языка клиента.
+    pub async fn get_mood_categories(&self) -> Result<BTreeMap<String, Vec<Mood>>> {
+        let response = self.browse("FEmusic_moods_and_genres").await?;
+        let mut result = BTreeMap::new();
+        for row in contents(section_list(&response)?)? {
+            let grid = &row["gridRenderer"];
+            let heading = title(&grid["header"]["gridHeaderRenderer"])["text"]
+                .as_str()
+                .ok_or(Error::Format("moods.heading"))?;
+            result.insert(heading.to_owned(), categories(&grid["items"])?);
+        }
+        Ok(result)
+    }
+
+    /// Открывает раздел жанра или настроения со всеми подборками.
+    ///
+    /// Скопируй `params` из нужной кнопки в `get_mood_categories`. В ответе сохраняются
+    /// заголовки разделов и порядок карточек.
+    pub async fn get_moods_genres(&self, params: &str) -> Result<Vec<Section>> {
+        let body = json!({"browseId":"FEmusic_moods_and_genres_category","params":params});
+        let response = self.post("browse", &body, None).await?;
+        mixed(contents(section_list(&response)?)?)
+    }
+
+    /// Собирает плейлисты одного жанра или настроения в общий список.
+    ///
+    /// Принимает те же `params`, что и `get_moods_genres`. У каждой карточки есть строка
+    /// `playlist_id`, которую можно передать в `get_playlist`.
+    pub async fn get_mood_playlists(&self, params: &str) -> Result<Vec<Playlist>> {
+        let mut playlists = Vec::new();
+        for row in self.get_moods_genres(params).await? {
+            if let SectionContents::Items(items) = row.contents {
+                playlists.extend(items.into_iter().filter_map(|item| match item {
+                    Card::Playlist(p) => Some(p),
+                    _ => None,
+                }));
+            }
+        }
+        Ok(playlists)
+    }
+
+    /// Загружает обзор новинок и популярных записей.
+    ///
+    /// Сервис может прислать `new_releases`, `new_videos`, `moods_and_genres`, `top_songs` и
+    /// другие разделы. Перед выводом проверь, какие списки заполнены.
+    pub async fn get_explore(&self) -> Result<Explore> {
+        let body = json!({"browseId":"FEmusic_explore"});
+        explore(&self.browse_page(&body, crate::decode::Read::Card).await?)
+    }
+
+    /// Загружает персональные миксы в порядке сервиса. Нужна сессия.
+    ///
+    /// `Some(0)` оставляет первую страницу, `None` загружает все доступные миксы.
+    /// Последняя страница приходит целиком. Передай `playlist_id` в [`Self::get_playlist`].
+    /// Если сервис еще не подобрал музыку, список пуст.
+    pub async fn get_personal_mixes(&self, limit: Option<usize>) -> Result<Vec<Playlist>> {
+        self.require_auth()?;
+        self.grid_items(MIXES, limit, personal_mix).await
+    }
+
+    /// Загружает новые альбомы напрямую, независимо от разделов [`Self::get_explore`].
+    ///
+    /// `Some(0)` оставляет первую страницу, `None` загружает все доступные страницы.
+    /// Последняя страница приходит целиком. Передай `browse_id` альбома в [`Self::get_album`].
+    pub async fn get_new_albums(&self, limit: Option<usize>) -> Result<Vec<Album>> {
+        self.grid_items(NEW_ALBUMS, limit, new_album).await
+    }
+
+    /// Загружает новые клипы для региона клиента. Выпуски подкастов пропускаются.
+    ///
+    /// `Some(0)` оставляет первую страницу, `None` загружает все доступные страницы.
+    /// Для очереди проверь `is_available` и возьми `video_id`. Длительность может отсутствовать.
+    pub async fn get_new_videos(&self, limit: Option<usize>) -> Result<Vec<Track>> {
+        self.grid_items(NEW_VIDEOS, limit, new_video).await
+    }
+
+    async fn grid_items<T: serde::de::DeserializeOwned>(
+        &self,
+        id: &str,
+        limit: Option<usize>,
+        card: fn(&Value) -> Option<Value>,
+    ) -> Result<Vec<T>> {
+        let body = json!({"browseId":id});
+        let data = self.browse_page(&body, crate::decode::Read::Card).await?;
+        let sections = contents(section_list(&data)?)?;
+        if sections.is_empty() {
+            return Ok(Vec::new());
+        }
+        let grid = sections
+            .iter()
+            .find_map(|r| r.get("gridRenderer"))
+            .ok_or(Error::Format("releases.grid"))?;
+        let rows = grid["items"]
+            .as_array()
+            .ok_or(Error::Format("releases.items"))?;
+        let parse = |rows: &[Value]| {
+            Ok(rows
+                .iter()
+                .filter_map(|r| r.get(TILE))
+                .filter_map(card)
+                .collect::<Vec<_>>())
+        };
+        let mut items = parse(rows)?;
+        let inline = playlist_token(rows);
+        let kind = if inline.is_some() {
+            Page::Playlist
+        } else {
+            Page::Grid
+        };
+        let token = inline.map(str::to_owned).or_else(|| Page::Grid.token(grid));
+        drop(data);
+        self.extend(
+            kind,
+            &body,
+            token,
+            &mut items,
+            limit.unwrap_or(usize::MAX),
+            parse,
+        )
+        .await?;
+        crate::cards::rows(items, "grid.item")
+    }
+
+    /// Показывает чарты выбранной страны.
+    ///
+    /// Передай `US` для США или `ZZ` для мирового чарта. Пустая строка оставляет выбор
+    /// сервису. Доступные страны смотри в `countries.options`. Набор чартов зависит от страны.
+    pub async fn get_charts(&self, country: &str) -> Result<Charts> {
+        let mut body = json!({"browseId":"FEmusic_charts"});
+        if !country.is_empty() {
+            body["formData"] = json!({"selectedValues":[country]});
+        }
+        charts(
+            &self.browse_page(&body, crate::decode::Read::Card).await?,
+            country,
+        )
+    }
+}
+
+fn personal_mix(v: &Value) -> Option<Value> {
+    if page_type(v)
+        .or_else(|| page_type(title(v)))
+        .is_some_and(|kind| kind != "MUSIC_PAGE_TYPE_PLAYLIST")
+    {
+        return None;
+    }
+    let id = [v, title(v)]
+        .into_iter()
+        .find_map(|row| browse_id(row).as_str()?.strip_prefix("VL"))
+        .or_else(|| playlist_id(&v["navigationEndpoint"]))
+        .or_else(|| playlist_id(play(&v["thumbnailOverlay"])))
+        .filter(|id| !id.is_empty())?;
+    Some(json!({"title":text(&v["title"])?, "playlistId":id, "thumbnails":thumbnails(v)}))
+}
+
+fn new_album(v: &Value) -> Option<Value> {
+    if let Some(kind) = page_type(v).or_else(|| page_type(title(v)))
+        && kind != "MUSIC_PAGE_TYPE_ALBUM"
+    {
+        return None;
+    }
+    let mut item = album(v);
+    if item["browseId"].is_null() {
+        item["browseId"] = browse_id(v).clone();
+    }
+    // A release can mix linked artists and plain text credits.
+    let credits = list(&v["subtitle"]["runs"])
+        .iter()
+        .skip(2)
+        .take_while(|run| run["text"] != " • ")
+        .step_by(2)
+        .filter(|run| run["text"].is_string() && run["text"] != item["year"]);
+    if credits
+        .clone()
+        .any(|run| run.get("navigationEndpoint").is_none())
+    {
+        item["artists"] = credits.map(name_id).collect();
+    }
+    Some(item)
+}
+
+fn new_video(v: &Value) -> Option<Value> {
+    let overlay = play(&v["thumbnailOverlay"]);
+    let is_podcast = |row: &Value| {
+        matches!(
+            page_type(row),
+            Some(
+                "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE"
+                    | "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
+            )
+        ) || browse_id(row)
+            .as_str()
+            .is_some_and(|id| id.starts_with("MPED") || id.starts_with("MPSP"))
+            || video_type(&row["navigationEndpoint"]) == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    };
+    if is_podcast(v)
+        || is_podcast(title(v))
+        || video_type(overlay) == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    {
+        return None;
+    }
+    let mut item = video(v);
+    if item["videoId"].is_null() {
+        item["videoId"] = overlay["watchEndpoint"]
+            .get("videoId")
+            .unwrap_or(&title(v)["navigationEndpoint"]["watchEndpoint"]["videoId"])
+            .clone();
+    }
+    item["isAvailable"] = (item["videoId"].as_str().is_some_and(|id| !id.is_empty())
+        && v["musicItemRendererDisplayPolicy"] != "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
+        && v["isPlayable"] != false
+        && v["unplayableText"].is_null())
+    .into();
+    let metadata = list(&v["subtitle"]["runs"])
+        .iter()
+        .skip_while(|r| r["text"] != " • ")
+        .skip(1)
+        .filter_map(|r| r["text"].as_str());
+    item["views"] = metadata.clone().find_map(views).into();
+    let length = &v["lengthText"];
+    let labels = [
+        length["simpleText"].as_str(),
+        length["runs"][0]["text"].as_str(),
+    ];
+    if let Some((label, seconds)) = labels
+        .into_iter()
+        .flatten()
+        .chain(metadata)
+        .find_map(|s| duration(s).map(|seconds| (s, seconds)))
+    {
+        item["duration"] = label.into();
+        item["duration_seconds"] = seconds.into();
+    }
+    Some(item)
+}
+
+fn categories(items: &Value) -> Result<Vec<Mood>> {
+    let mut buttons = Vec::new();
+    for item in items.as_array().ok_or(Error::Format("moods.items"))? {
+        let button = &item["musicNavigationButtonRenderer"];
+        let title = button["buttonText"]["runs"][0]["text"]
+            .as_str()
+            .ok_or(Error::Format("mood.title"))?;
+        let params = button["clickCommand"]["browseEndpoint"]["params"]
+            .as_str()
+            .ok_or(Error::Format("mood.params"))?;
+        buttons.push(Mood {
+            title: title.into(),
+            params: params.into(),
+        });
+    }
+    Ok(buttons)
+}
+
+fn rank(data: &Value) -> (Option<String>, Option<String>) {
+    let index = &data["customIndexColumn"]["musicCustomIndexColumnRenderer"];
+    let trend = match index["icon"]["iconType"].as_str() {
+        Some("ARROW_DROP_UP") => Some("up"),
+        Some("ARROW_DROP_DOWN") => Some("down"),
+        Some("ARROW_CHART_NEUTRAL") => Some("neutral"),
+        _ => None,
+    };
+    (
+        string(&index["text"]["runs"][0]["text"]),
+        trend.map(str::to_owned),
+    )
+}
+
+fn explore(response: &Value) -> Result<Explore> {
+    let mut result = Explore::default();
+    for row in contents(section_list(response)?)? {
+        let shelf = &row["musicCarouselShelfRenderer"];
+        let heading = &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"];
+        let Some(id) = browse_id(title(heading)).as_str() else {
+            continue;
+        };
+        let rows = contents(shelf)?;
+        let tiles = rows.iter().filter_map(|r| r.get(TILE));
+        match id {
+            NEW_ALBUMS => {
+                result.new_releases = tiles
+                    .map(|v| parse(album(v), "explore.album"))
+                    .collect::<Result<_>>()?
+            }
+            NEW_VIDEOS => {
+                result.new_videos = tiles
+                    .map(|v| parse(video(v), "explore.video"))
+                    .collect::<Result<_>>()?
+            }
+            "FEmusic_moods_and_genres" => result.moods_and_genres = categories(&shelf["contents"])?,
+            "FEmusic_top_non_music_audio_episodes" => {
+                result.top_episodes = rows
+                    .iter()
+                    .filter_map(|r| r.get(EPISODE))
+                    .map(|v| {
+                        let mut entry: EpisodeSummary = parse(episode(v)?, "explore.episode")?;
+                        entry.podcast = v["secondTitle"]["runs"].get(0).map(credit);
+                        Ok(entry)
+                    })
+                    .collect::<Result<_>>()?;
+            }
+            _ if id.starts_with("VLPL") || id.starts_with("VLOLA") => {
+                let top = id.starts_with("VLPL");
+                let mut items = Vec::new();
+                for data in rows.iter().filter_map(|r| r.get(ROW)) {
+                    let mut item = flat(data)?;
+                    if top {
+                        (item.rank, item.trend) = rank(data);
+                    }
+                    items.push(item);
+                }
+                let shelf = Some(RankedTracks {
+                    playlist: id.to_owned(),
+                    items,
+                });
+                if top {
+                    result.top_songs = shelf;
+                } else {
+                    result.trending = shelf;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+fn chart_artist(data: &Value) -> Artist {
+    let (rank, trend) = rank(data);
+    Artist {
+        name: string(&column(data, 0)[0]["text"]),
+        browse_id: string(browse_id(data)),
+        subscribers: first_word(&column(data, 1)[0]["text"]).map(str::to_owned),
+        thumbnails: images(thumbnails(data)),
+        rank,
+        trend,
+        ..Default::default()
+    }
+}
+
+fn charts(response: &Value, country: &str) -> Result<Charts> {
+    let (first, rows) = contents(section_list(response)?)?
+        .split_first()
+        .ok_or(Error::Format("charts.menu"))?;
+    let menu = &first["musicShelfRenderer"]["subheaders"][0]["musicSideAlignedItemRenderer"]["startItems"]
+        [0]["musicSortFilterButtonRenderer"];
+    let selected = title(menu);
+    if selected.is_null() {
+        return Err(Error::Format("charts.country"));
+    }
+    let options: Vec<_> = list(&response["frameworkUpdates"]["entityBatchUpdate"]["mutations"])
+        .iter()
+        .filter_map(|m| m["payload"]["musicFormBooleanChoice"]["opaqueToken"].as_str())
+        .collect();
+    let mut result = Charts {
+        countries: Countries {
+            selected: parse(selected.clone(), "charts.country")?,
+            options: options.into_iter().map(str::to_owned).collect(),
+        },
+        ..Default::default()
+    };
+    let mut playlists = Vec::new();
+    for row in rows {
+        let items = list(&row["musicCarouselShelfRenderer"]["contents"]);
+        let Some(first) = items.first() else { continue };
+        if browse_id(title(&first[TILE]))
+            .as_str()
+            .is_some_and(|s| s.starts_with("VL"))
+        {
+            playlists.push(items);
+        } else if first.get(ROW).is_some() && result.artists.is_empty() {
+            result.artists = items
+                .iter()
+                .filter_map(|r| r.get(ROW))
+                .map(chart_artist)
+                .collect();
+        }
+    }
+    // Some regions have an extra category, and daily + weekly replace videos for premium sessions.
+    let extra = match country {
+        "US" => Some(&mut result.genres),
+        "IN" => Some(&mut result.languages),
+        _ => None,
+    };
+    let mut groups = if playlists.len() > 1 + usize::from(extra.is_some()) {
+        vec![&mut result.daily, &mut result.weekly]
+    } else {
+        vec![&mut result.videos]
+    };
+    groups.extend(extra);
+    for (group, rows) in groups.into_iter().zip(playlists) {
+        *group = rows
+            .iter()
+            .filter_map(|r| r.get(TILE))
+            .map(|v| parse(playlist(v, true)?, "chart.playlist"))
+            .collect::<Result<_>>()?;
+    }
+    Ok(result)
+}

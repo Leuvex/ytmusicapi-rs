@@ -1,0 +1,78 @@
+{
+  "continuationContents": {
+    "sectionListContinuation": {
+      "contents": [
+        {
+          "musicCarouselShelfRenderer": {
+            "header": {
+              "musicCarouselShelfBasicHeaderRenderer": {
+                "title": {
+                  "runs": [
+                    {
+                      "text": "Новинки"
+                    }
+                  ]
+                }
+              }
+            },
+            "contents": [
+              {
+                "musicTwoRowItemRenderer": {
+                  "title": {
+                    "runs": [
+                      {
+                        "text": "Тест"
+                      }
+                    ]
+                  },
+                  "navigationEndpoint": {
+                    "watchEndpoint": {
+                      "videoId": "test"
+                    }
+                  },
+                  "subtitle": {
+                    "runs": [
+                      {
+                        "text": "Song"
+                      },
+                      {
+                        "text": " • "
+                      },
+                      {
+                        "text": "Автор"
+                      },
+                      {
+                        "text": " • "
+                      },
+                      {
+                        "text": "2:03"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "musicDescriptionShelfRenderer": {
+            "header": {
+              "runs": [
+                {
+                  "text": "Примечание"
+                }
+              ]
+            },
+            "description": {
+              "runs": [
+                {
+                  "text": "Тестовая строка"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

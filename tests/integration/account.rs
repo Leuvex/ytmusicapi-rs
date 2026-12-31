@@ -1,0 +1,905 @@
+//! Authenticated reads and account changes.
+
+// Rust port by Max (Leuvex)
+// SPDX-License-Identifier: MIT
+// Check library ordering, history, recommendations and uploads. Requests
+// with invalid arguments or missing credentials must fail before sending.
+
+use super::*;
+
+#[tokio::test]
+async fn signed_home_and_artist_preferences() {
+    let header = json!({"accountName":{"runs":[{"text":"Account"}]},"accountPhoto":{"thumbnails":[{"url":"photo"}]}});
+    let info = json!({"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":{"activeAccountHeaderRenderer":header}}}}}]}).to_string();
+    let taste = json!({"contents":{"tastebuilderRenderer":{"contents":[{"tastebuilderItemListRenderer":{"contents":[
+        {"tastebuilderItemRenderer":{"title":{"runs":[{"text":"A"}]},"selectionFormValue":"a","impressionFormValue":"i"}}
+    ]}}]}}}).to_string();
+    let (yt, server) = signed(&[&info, &taste, "{}", FIRST]).await;
+    let account = yt.get_account_info().await.unwrap();
+    assert_eq!(account.account_name, "Account");
+    assert_eq!(account.account_photo_url, "photo");
+    assert!(account.channel_handle.is_none());
+    let profile = yt.get_tasteprofile().await.unwrap();
+    assert!(matches!(
+        yt.set_tasteprofile(&["unknown"], Some(&profile)).await,
+        Err(Error::Invalid("unknown artist"))
+    ));
+    yt.set_tasteprofile(&["A"], Some(&profile)).await.unwrap();
+    assert_eq!(yt.get_home(1).await.unwrap().len(), 2);
+    let calls = server.await.unwrap();
+    assert_eq!(
+        calls[2].1["formData"],
+        json!({"selectedValues":["a"],"impressionValues":["i"]})
+    );
+}
+
+#[tokio::test]
+async fn history_and_library_feedback_use_the_selected_tokens() {
+    let history = sections(json!([{"musicShelfRenderer":{
+        "title":{"runs":[{"text":"Today"}]},"contents":[track("Song")]
+    }}]))
+    .to_string();
+    let empty = sections(json!([{"musicShelfRenderer":{"contents":[]}}])).to_string();
+    let notice = sections(json!([{"musicNotifierShelfRenderer":{}}])).to_string();
+    let (yt, server) = signed(&[
+        &history,
+        &empty,
+        &notice,
+        "{}",
+        r#"{"feedbackResponses":[{"isProcessed":true},{"isProcessed":false}]}"#,
+    ])
+    .await;
+    assert_eq!(
+        yt.get_history().await.unwrap()[0].played.as_deref(),
+        Some("Today")
+    );
+    assert!(matches!(
+        yt.get_history().await,
+        Err(Error::Format("history unavailable"))
+    ));
+    assert!(matches!(
+        yt.get_history().await,
+        Err(Error::Format("section.contents"))
+    ));
+    yt.remove_history_items(&["x", "y"]).await.unwrap();
+    for tokens in [&[][..], &[" "][..]] {
+        assert!(matches!(
+            yt.edit_song_library_status(tokens).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    let responses = yt
+        .edit_song_library_status(&["save", "remove"])
+        .await
+        .unwrap();
+    assert_eq!(
+        responses.iter().map(|v| v.is_processed).collect::<Vec<_>>(),
+        [Some(true), Some(false)]
+    );
+    let calls = server.await.unwrap();
+    assert_eq!(calls[3].1["feedbackTokens"], json!(["x", "y"]));
+    assert_eq!(calls[4].1["feedbackTokens"], json!(["save", "remove"]));
+}
+
+#[tokio::test]
+async fn library_lists_orders_and_empty_pages() {
+    let tile = json!({"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Title","navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL"}}}]}}});
+    let grid = |items: Value| {
+        sections(json!([{"itemSectionRenderer":{"contents":[{"gridRenderer":{"items":items}}]}}]))
+            .to_string()
+    };
+    let lists = grid(json!([{}, tile]));
+    let albums = grid(json!([tile]));
+    let artists = sections(json!([{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}},
+        "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist"}]}}},
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"15 songs"}]}}}]
+    }}]}}])).to_string();
+    let none = sections(json!([])).to_string();
+    let (yt, server) = signed(&[
+        &lists, &albums, &artists, &artists, &lists, &none, &albums, &artists, "{}",
+    ])
+    .await;
+    assert_eq!(
+        yt.get_library_playlists(None).await.unwrap()[0]
+            .playlist_id
+            .as_deref()
+            .unwrap(),
+        "PL"
+    );
+    assert_eq!(
+        yt.get_library_albums(Some(1), Some(LibraryOrder::AToZ))
+            .await
+            .unwrap()[0]
+            .title
+            .as_deref()
+            .unwrap(),
+        "Title"
+    );
+    let artists = yt
+        .get_library_artists(None, Some(LibraryOrder::ZToA))
+        .await
+        .unwrap();
+    assert_eq!(artists[0].subscribers.as_deref(), Some("15"));
+    assert_eq!(artists[0].browse_id.as_deref(), Some("UC1"));
+    assert_eq!(artists[0].name.as_deref(), Some("Artist"));
+    assert_eq!(
+        yt.get_library_subscriptions(None, Some(LibraryOrder::RecentlyAdded))
+            .await
+            .unwrap(),
+        artists
+    );
+    assert_eq!(yt.get_library_podcasts(None, None).await.unwrap().len(), 1);
+    assert!(
+        yt.get_library_channels(None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        yt.get_library_upload_albums(None, None).await.unwrap()[0]
+            .browse_id
+            .as_deref()
+            .unwrap(),
+        "VLPL"
+    );
+    assert_eq!(
+        yt.get_library_upload_artists(None, None).await.unwrap(),
+        artists
+    );
+    assert!(matches!(
+        yt.get_library_playlists(None).await,
+        Err(Error::Format("library.tabs"))
+    ));
+    let calls = server.await.unwrap();
+    for (i, p) in ["ggMGKgQIARAA", "ggMGKgQIARAB", "ggMGKgQIABAB"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(calls[i + 1].1["params"], *p);
+    }
+    assert_eq!(calls[3].1["browseId"], "FEmusic_library_corpus_artists");
+    assert_eq!(
+        calls[5].1["browseId"],
+        "FEmusic_library_non_music_audio_channels_list"
+    );
+}
+
+#[tokio::test]
+async fn validated_songs_retry_incomplete_reads_and_keep_the_longest_response() {
+    let page = |rows: Value| {
+        sections(json!([{"musicShelfRenderer":{"contents":rows,"continuations":[{"nextContinuationData":{"continuation":"more"}}]}}])).to_string()
+    };
+    let short = page(json!([track("1")]));
+    let long = page(json!([{}, track("1"), track("2")]));
+    let last = json!({"continuationContents":{"musicShelfContinuation":{"contents":[track("3")]}}})
+        .to_string();
+    let (yt, server) = signed(&[&short, &long, &short, &short, &last, &long]).await;
+    assert!(matches!(
+        yt.get_library_songs(None, true, None).await,
+        Err(Error::Invalid("validation requires a limit"))
+    ));
+    let songs = yt.get_library_songs(Some(3), true, None).await.unwrap();
+    assert_eq!(
+        songs
+            .iter()
+            .map(|v| v.title.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["1", "2", "3"]
+    );
+    assert_eq!(
+        yt.get_library_songs(Some(1), false, None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let calls = server.await.unwrap();
+    assert!(calls[4].0.ends_with("continuation=more"));
+    assert_eq!(calls[5].1, calls[0].1);
+}
+
+#[tokio::test]
+async fn unavailable_playlists_are_distinct_from_malformed_pages() {
+    let missing = r#"{"microformat":{"microformatDataRenderer":{"noindex":true}}}"#;
+    let (yt, server) = signed(&[missing, missing, "{}"]).await;
+    assert!(matches!(
+        yt.get_episodes_playlist(None).await,
+        Err(Error::PlaylistUnavailable)
+    ));
+    assert!(matches!(
+        yt.get_playlist("PL", Default::default()).await,
+        Err(Error::PlaylistUnavailable)
+    ));
+    assert!(matches!(
+        yt.get_episodes_playlist(None).await,
+        Err(Error::Format(_))
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn special_playlists_and_episode_list() {
+    let header = json!({"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Mix"}]},"subtitle":{"runs":[{},{},{"text":"2026"}]}}});
+    let page = |content: Value| {
+        json!({"microformat":{"microformatDataRenderer":{"noindex":true}},"contents":{"twoColumnBrowseResultsRenderer":{
+            "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[header]}}}}],
+            "secondaryContents":{"sectionListRenderer":{"contents":[content]}}
+        }}})
+        .to_string()
+    };
+    let empty = page(json!({"musicPlaylistShelfRenderer":{}}));
+    let episodes = page(
+        json!({"musicShelfRenderer":{"contents":[{"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"Episode"}]}}}]}}),
+    );
+    let (yt, server) = signed(&[&empty, &empty, &episodes]).await;
+    assert!(yt.get_liked_songs(None).await.unwrap().tracks.is_empty());
+    assert_eq!(
+        yt.get_saved_episodes(Some(5))
+            .await
+            .unwrap()
+            .duration_seconds
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        yt.get_episodes_playlist(None).await.unwrap().episodes[0]
+            .title
+            .as_deref()
+            .unwrap(),
+        "Episode"
+    );
+    let (guest, public) = mock(&[&episodes]).await;
+    assert_eq!(
+        guest
+            .get_episodes_playlist(Some("VLPL"))
+            .await
+            .unwrap()
+            .year
+            .as_deref()
+            .unwrap(),
+        "2026"
+    );
+    assert_eq!(public.await.unwrap()[0].1["browseId"], "VLPL");
+    let calls = server.await.unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(_, v)| &v["browseId"])
+            .collect::<Vec<_>>(),
+        ["VLLM", "VLSE", "VLRDPN"]
+    );
+}
+
+#[tokio::test]
+async fn ratings_subscriptions_and_suggestions() {
+    let (yt, server) = signed(&[
+        "{}",
+        "{}",
+        "{}",
+        "{}",
+        "{}",
+        "{}",
+        "{}",
+        r#"{"feedbackResponses":[{"isProcessed":true}]}"#,
+    ])
+    .await;
+    assert!(serde_json::from_str::<LikeStatus>(r#""LIK""#).is_err());
+    assert_eq!(
+        serde_json::from_str::<LikeStatus>(r#""INDIFFERENT""#).unwrap(),
+        LikeStatus::Indifferent
+    );
+    for rating in [
+        LikeStatus::Like,
+        LikeStatus::Dislike,
+        LikeStatus::Indifferent,
+    ] {
+        yt.rate_song("v", rating).await.unwrap();
+    }
+    yt.rate_playlist("PL", LikeStatus::Like).await.unwrap();
+    yt.subscribe_artist("UC1").await.unwrap();
+    yt.subscribe_artist("UC2").await.unwrap();
+    yt.unsubscribe_artists(&["a", "b"]).await.unwrap();
+    let suggestions = [
+        Suggestion::default(),
+        Suggestion {
+            from_history: true,
+            feedback_token: Some("one".into()),
+            ..Default::default()
+        },
+    ];
+    assert!(matches!(
+        yt.remove_search_suggestions(&suggestions, Some(&[3])).await,
+        Err(Error::Invalid("suggestion index"))
+    ));
+    assert!(
+        !yt.remove_search_suggestions(&suggestions, Some(&[0]))
+            .await
+            .unwrap()
+    );
+    assert!(
+        yt.remove_search_suggestions(&suggestions, None)
+            .await
+            .unwrap()
+    );
+    let calls = server.await.unwrap();
+    for (i, name) in [
+        "like/like",
+        "like/dislike",
+        "like/removelike",
+        "like/like",
+        "subscription/subscribe",
+        "subscription/subscribe",
+        "subscription/unsubscribe",
+        "feedback",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(calls[i].0, format!("/youtubei/v1/{name}?alt=json"));
+    }
+    assert_eq!(calls[0].1["target"], json!({"videoId":"v"}));
+    assert_eq!(calls[3].1["target"], json!({"playlistId":"PL"}));
+    assert_eq!(calls[6].1["channelIds"], json!(["a", "b"]));
+    assert_eq!(calls[7].1["feedbackTokens"], json!(["one"]));
+}
+
+#[tokio::test]
+async fn personal_requests_fail_before_network_when_unauthorized() {
+    let (addr, assert_offline) = watch_connections();
+    let yt = client(addr, "ru", None, None);
+    for result in [
+        yt.get_saved_episodes(None).await.map(|_| ()),
+        yt.get_episodes_playlist(None).await.map(|_| ()),
+        yt.get_playlist("VLSE", Default::default())
+            .await
+            .map(|_| ()),
+        yt.get_episodes_playlist(Some("VLRDPN")).await.map(|_| ()),
+        yt.get_watch_playlist(WatchOptions {
+            playlist_id: Some("VLLM"),
+            ..Default::default()
+        })
+        .await
+        .map(|_| ()),
+    ] {
+        assert!(matches!(result, Err(Error::AuthenticationRequired)));
+    }
+    for scope in [Scope::Library, Scope::Uploads] {
+        let opts = SearchOptions {
+            scope: Some(scope),
+            ..Default::default()
+        };
+        assert!(matches!(
+            yt.search("x", opts).await,
+            Err(Error::AuthenticationRequired)
+        ));
+    }
+    assert!(matches!(
+        yt.get_account_info().await,
+        Err(Error::AuthenticationRequired)
+    ));
+    assert!(matches!(
+        yt.get_library_albums(None, None).await,
+        Err(Error::AuthenticationRequired)
+    ));
+    assert!(matches!(
+        yt.delete_playlist("id").await,
+        Err(Error::AuthenticationRequired)
+    ));
+    assert!(matches!(
+        yt.upload_song("absent").await,
+        Err(Error::AuthenticationRequired)
+    ));
+    assert_offline();
+}
+
+#[tokio::test]
+async fn personal_upload_details_and_deletion() {
+    let mut song = track("Upload");
+    let v = &mut song["musicResponsiveListItemRenderer"];
+    v["fixedColumns"] =
+        json!([{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"2:13"}]}}}]);
+    let command = json!({"musicDeletePrivatelyOwnedEntityCommand":{"entityId":"entity"}});
+    let confirm =
+        json!({"confirmDialogRenderer":{"confirmButton":{"buttonRenderer":{"command":command}}}});
+    v["menu"] = json!({"menuRenderer":{"items":[
+        {"menuServiceItemRenderer":{"serviceEndpoint":{"queueAddEndpoint":{"queueTarget":{"videoId":"video"}}}}},
+        {"menuNavigationItemRenderer":{"navigationEndpoint":{"confirmDialogEndpoint":{"content":confirm}}}}
+    ]}});
+    let mut data = sections(
+        json!([{"musicShelfRenderer":{"contents":[song],"continuations":[{"nextContinuationData":{"continuation":"next"}}]}}]),
+    );
+    data["header"] = json!({"musicDetailHeaderRenderer":{"title":{"runs":[{"text":"Album"}]},
+        "description":{"runs":[{"text":"My record"}]},
+        "menu":{"menuRenderer":{"topLevelButtons":[{},{"buttonRenderer":{
+            "defaultServiceEndpoint":{"likeEndpoint":{"status":"LIKE"}}
+        }}]}},
+        "secondSubtitle":{"runs":[{"text":"1 song"},{},{"text":"2:13"}]}}});
+    let first = data.to_string();
+    let more =
+        json!({"continuationContents":{"musicShelfContinuation":{"contents":[song]}}}).to_string();
+    let pair = sections(json!([{"musicShelfRenderer":{"contents":[song,song]}}])).to_string();
+    let (yt, server) = signed(&[
+        &pair,
+        &first,
+        &more,
+        &first,
+        "{}",
+        r#"{"status":"STATUS_SUCCEEDED"}"#,
+        r#"{"error":"denied"}"#,
+        r#"{"status":"STATUS_FAILED"}"#,
+    ])
+    .await;
+    let rows = yt.get_library_upload_songs(Some(1), None).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].entity_id.as_deref(), Some("entity"));
+    assert_eq!(rows[0].video_id.as_deref(), Some("video"));
+    assert_eq!(
+        yt.get_library_upload_artist("artist", None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let album = yt.get_library_upload_album("album").await.unwrap();
+    assert_eq!(album.duration_seconds, Some(133));
+    assert_eq!(album.track_count, Some(1));
+    assert_eq!(album.description.as_deref(), Some("My record"));
+    assert_eq!(album.like_status.as_deref(), Some("INDIFFERENT"));
+    assert!(matches!(
+        yt.delete_upload_entity("FEmusic_library_privately_owned_release_detail")
+            .await,
+        Err(Error::Invalid("entity ID"))
+    ));
+    yt.delete_upload_entity("entity").await.unwrap();
+    yt.delete_upload_entity("FEmusic_library_privately_owned_release_detailalbum")
+        .await
+        .unwrap();
+    for id in ["denied", "failed"] {
+        assert!(matches!(
+            yt.delete_upload_entity(id).await,
+            Err(Error::Rejected)
+        ));
+    }
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 8);
+    assert_eq!(calls[4].1["entityId"], "entity");
+    assert_eq!(calls[5].1["entityId"], "album");
+}
+
+#[tokio::test]
+async fn upload_checks_size_host_and_final_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a & b.mp3");
+    let (yt, server) = signed(&["foreign", "start", "409", "start", "done", "400"]).await;
+    assert!(matches!(
+        yt.upload_song(dir.path().join("bad.txt")).await,
+        Err(Error::Invalid("file type"))
+    ));
+    let folder = dir.path().join("folder.mp3");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(matches!(
+        yt.upload_song(&folder).await,
+        Err(Error::Invalid("regular file required"))
+    ));
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(300 * 1024 * 1024).unwrap();
+    assert!(matches!(
+        yt.upload_song(&path).await,
+        Err(Error::Invalid("file must be smaller than 300 MiB"))
+    ));
+    std::fs::write(&path, vec![42; 131073]).unwrap();
+    assert!(matches!(
+        yt.upload_song(&path).await,
+        Err(Error::Format("upload URL"))
+    ));
+    assert!(
+        matches!(yt.upload_song(&path).await.unwrap(),UploadResult::Rejected(r) if r.status()==409)
+    );
+    assert!(matches!(
+        yt.upload_song(&path).await.unwrap(),
+        UploadResult::Succeeded
+    ));
+    assert!(
+        matches!(yt.upload_song(&path).await.unwrap(), UploadResult::Rejected(r) if r.status()==400)
+    );
+    let calls = server.await.unwrap();
+    assert_eq!(calls[0].0, "/upload/usermusic/http?authuser=0");
+    assert_eq!(calls[0].1, "filename=a+%26+b.mp3");
+    assert_eq!(calls[4].1, 131073);
+}
+
+#[tokio::test]
+async fn playback_accepts_only_trusted_stats_urls() {
+    let (yt, server) = signed(&["204", "204"]).await;
+    let song = |url: &str| SongDetails {
+        video_id: None,
+        title: None,
+        author: MusicRef::default(),
+        duration_seconds: None,
+        status: "OK".into(),
+        raw: json!({"playbackTracking":{"videostatsPlaybackUrl":{"baseUrl":url}}}),
+    };
+    for url in [
+        "https://example.invalid/api/stats/playback",
+        "https://s.youtube.com.invalid/api/stats/playback",
+        "https://user@s.youtube.com/api/stats/playback",
+        "https://s.youtube.com:444/api/stats/playback",
+        "http://s.youtube.com/api/stats/playback",
+        "https://s.youtube.com/other",
+    ] {
+        assert!(matches!(
+            yt.add_history_item(&song(url)).await,
+            Err(Error::Invalid("playback URL"))
+        ));
+    }
+    let playback = song("https://s.youtube.com/api/stats/playback?docid=test");
+    assert_eq!(yt.add_history_item(&playback).await.unwrap().status(), 204);
+    let music = song("https://music.youtube.com/api/stats/playback?t=1");
+    assert_eq!(yt.add_history_item(&music).await.unwrap().status(), 204);
+    let calls = server.await.unwrap();
+    let prefix = "/api/stats/playback?t=1&ver=2&c=WEB_REMIX&cpn=";
+    assert_eq!(calls[1].0.strip_prefix(prefix).unwrap().len(), 16);
+}
+
+#[tokio::test]
+async fn library_preserves_first_song_and_skips_only_the_shuffle_button() {
+    let first = track("A");
+    let second = track("B");
+    let shuffle = json!({"musicResponsiveListItemRenderer":{
+        "thumbnail":{"musicIconBadgeRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"}}},
+        "navigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"mix"}},
+        "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Mix"}]}}}]
+    }});
+    let page =
+        |rows: Value| sections(json!([{"musicShelfRenderer":{"contents":rows}}])).to_string();
+    let first_page = sections(json!([{"musicShelfRenderer":{
+        "contents":[shuffle, first],
+        "continuations":[{"nextContinuationData":{"continuation":"more"}}]
+    }}]))
+    .to_string();
+    let next = json!({"continuationContents":{"musicShelfContinuation":{
+        "contents":[second, track("C")]
+    }}})
+    .to_string();
+    let (yt, server) = signed(&[
+        &page(json!([first, second])),
+        &page(json!([shuffle, first, second])),
+        &page(json!([first])),
+        &page(json!([shuffle])),
+        &page(json!([])),
+        &first_page,
+        &next,
+    ])
+    .await;
+    for expected in [
+        &["A", "B"][..],
+        &["A", "B"],
+        &["A"],
+        &[],
+        &[],
+        &["A", "B", "C"],
+    ] {
+        let songs = yt.get_library_songs(None, false, None).await.unwrap();
+        assert_eq!(
+            songs
+                .iter()
+                .map(|s| s.title.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn personal_reads_require_a_session_before_sending() {
+    let (addr, assert_offline) = watch_connections();
+    let yt = client(addr, "ru", None, None);
+    assert!(matches!(
+        yt.get_personal_mixes(None).await,
+        Err(Error::AuthenticationRequired)
+    ));
+    assert!(matches!(
+        yt.get_accounts().await,
+        Err(Error::AuthenticationRequired)
+    ));
+    assert!(matches!(
+        yt.get_playlist_choices("v").await,
+        Err(Error::AuthenticationRequired)
+    ));
+    assert_offline();
+}
+
+#[tokio::test]
+async fn account_switcher_keeps_only_profile_fields_and_does_not_switch_users() {
+    let primary = json!({"accountItem":{
+        "accountName":{"simpleText":"Personal"},"isSelected":true,
+        "serviceEndpoint":{"selectActiveIdentityEndpoint":{"supportedTokens":[
+            {"datasyncIdToken":{"datasyncIdToken":"||private"}},
+            {"accountSigninToken":{"signinUrl":"private"}}
+        ]}}
+    }});
+    let brand = json!({"accountItemRenderer":{
+        "accountName":{"runs":[{"text":"Brand "},{"text":"A"}]},"channelHandle":{"simpleText":"@a"},
+        "isSelected":false,"serviceEndpoint":{"selectActiveIdentityEndpoint":{"supportedTokens":[
+            {"pageIdToken":{"pageId":"brand1"}},{"datasyncIdToken":{"datasyncIdToken":"brand1||private"}}
+        ]}}
+    }});
+    let popup = json!({"getMultiPageMenuAction":{"menu":{"multiPageMenuRenderer":{"sections":[
+        {"accountSectionListRenderer":{"contents":[{"accountItemSectionRenderer":{"contents":[primary]}}]}}
+    ]}}}});
+    let page = json!({"updateChannelSwitcherPageAction":{"page":{"channelSwitcherPageRenderer":{"contents":[
+        brand,brand,{"accountItemRenderer":{"accountName":{"simpleText":"Brand A"},"onBehalfOfParameter":"brand2"}},
+        {"accountItemRenderer":{"accountName":{"simpleText":"Unknown"}}}
+    ]}}}});
+    let response = json!({"actions":[popup,page]}).to_string();
+    let empty = sections(json!([])).to_string();
+    let (addr, server) = serve(&[&response, &empty, &empty], "ru", Some("SAPISIDHASH")).await;
+    let yt = client(addr, "ru", Some(browser()), None);
+    let profiles = yt.get_accounts().await.unwrap();
+    assert_eq!(profiles.len(), 4);
+    assert_eq!(profiles[0].is_brand, Some(false));
+    assert_eq!(profiles[0].is_selected, Some(true));
+    assert!(profiles[0].user.is_none());
+    assert_eq!(profiles[1].account_name, "Brand A");
+    assert_eq!(profiles[1].channel_handle.as_deref(), Some("@a"));
+    assert_eq!(profiles[1].user.as_deref(), Some("brand1"));
+    assert_eq!(profiles[1].is_brand, Some(true));
+    assert_eq!(profiles[2].user.as_deref(), Some("brand2"));
+    assert!(profiles[3].user.is_none());
+    assert!(profiles[3].is_brand.is_none());
+    assert!(!json!(profiles).to_string().contains("private"));
+    yt.get_personal_mixes(None).await.unwrap();
+    let other = client(addr, "ru", Some(browser()), profiles[1].user.as_deref());
+    other.get_personal_mixes(None).await.unwrap();
+    let calls = server.await.unwrap();
+    assert!(
+        calls[0]
+            .0
+            .starts_with("/youtubei/v1/account/accounts_list?")
+    );
+    assert_eq!(
+        calls[0].1["requestType"],
+        "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER"
+    );
+    assert_eq!(calls[0].1["callCircumstance"], "SWITCHING_USERS_FULL");
+    assert_eq!(calls[0].1["context"]["client"]["clientName"], "WEB");
+    assert_eq!(calls[1].1["context"]["user"], json!({}));
+    assert_eq!(calls[2].1["context"]["user"]["onBehalfOfUser"], "brand1");
+}
+
+#[tokio::test]
+async fn account_list_handles_a_single_profile_and_rejected_access() {
+    let one = json!({"actions":[{"updateChannelSwitcherPageAction":{"page":{"channelSwitcherPageRenderer":{
+        "contents":[{"accountItemRenderer":{"accountName":{"simpleText":"One"},"isSelected":true,
+            "serviceEndpoint":{"selectActiveIdentityEndpoint":{"supportedTokens":[
+                {"pageIdToken":{"pageId":""}},{"datasyncIdToken":{"datasyncIdToken":"brand||private"}}
+            ]}}
+        }}]
+    }}}}]}).to_string();
+    let logged_out = json!({"responseContext":{"serviceTrackingParams":[
+        {"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}
+    ]},"actions":[]})
+    .to_string();
+    let (yt, server) = signed(&[&one, "403", "401", &logged_out, "{}"]).await;
+    let profiles = yt.get_accounts().await.unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].user.as_deref(), Some("brand"));
+    assert_eq!(profiles[0].is_selected, Some(true));
+    assert!(matches!(yt.get_accounts().await, Err(Error::Http(403))));
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.get_accounts().await,
+            Err(Error::SessionExpired)
+        ));
+    }
+    assert!(matches!(yt.get_accounts().await, Err(Error::Format(_))));
+    assert_eq!(server.await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn account_list_combines_a_repeated_handle_with_its_nested_identity() {
+    let info = json!({"accountItemRenderer":{
+        "accountName":{"simpleText":"Channel"},"channelHandle":{"simpleText":"@one"},"isSelected":true
+    }});
+    let identity = json!({"accountItem":{
+        "accountName":{"simpleText":"Channel"},"channelHandle":{"simpleText":"@one"},
+        "serviceEndpoint":{"commandExecutorCommand":{"commands":[{"selectActiveIdentityEndpoint":{
+            "supportedTokens":[{"pageIdToken":{"pageId":"page"}}]
+        }}]}}
+    }});
+    let data =
+        json!({"actions":[{"getMultiPageMenuAction":{"menu":{"contents":[info,identity]}}}]})
+            .to_string();
+    let (yt, server) = signed(&[&data]).await;
+    let accounts = yt.get_accounts().await.unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].is_selected, Some(true));
+    assert_eq!(accounts[0].user.as_deref(), Some("page"));
+    assert_eq!(accounts[0].is_brand, Some(true));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn reliability_library_keeps_first_card_and_distinguishes_notices_from_broken_shelves() {
+    let tile = json!({"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"My first",
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"VLfirst"}}}]}}});
+    let grid = json!({"gridRenderer":{"items":[tile]}});
+    let notice = json!({"messageRenderer":{"text":{"simpleText":"Empty"}}});
+    let albums = sections(json!([{"itemSectionRenderer":{"contents":[notice,grid]}}])).to_string();
+    let direct = sections(json!([grid])).to_string();
+    let empty = sections(json!([notice])).to_string();
+    let bad = sections(json!([{"itemSectionRenderer":{"contents":"broken"}}])).to_string();
+    let other = sections(json!([{"newLibraryRenderer":{"tracks":[1]}}])).to_string();
+    let (yt, server) = signed(&[&direct, &direct, &albums, &empty, &bad, &other]).await;
+    assert_eq!(
+        yt.get_library_playlists(None).await.unwrap()[0]
+            .playlist_id
+            .as_deref()
+            .unwrap(),
+        "first"
+    );
+    assert_eq!(
+        yt.get_library_podcasts(None, None).await.unwrap()[0]
+            .title
+            .as_deref()
+            .unwrap(),
+        "My first"
+    );
+    assert_eq!(
+        yt.get_library_albums(None, None).await.unwrap()[0]
+            .browse_id
+            .as_deref()
+            .unwrap(),
+        "VLfirst"
+    );
+    assert!(yt.get_library_playlists(None).await.unwrap().is_empty());
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.get_library_playlists(None).await,
+            Err(Error::Format(_))
+        ));
+    }
+    assert_eq!(server.await.unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn reliability_signed_out_is_not_an_empty_read_or_a_successful_write() {
+    let expired = r#"{"responseContext":{"mainAppWebResponseContext":{"loggedOut":true}},"status":"STATUS_SUCCEEDED"}"#;
+    let feedback = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#;
+    let (yt, server) = signed(&[expired, feedback, expired, feedback, expired]).await;
+    assert!(matches!(
+        yt.get_library_songs(Some(3), true, None).await,
+        Err(Error::SessionExpired)
+    ));
+    assert!(matches!(
+        yt.get_playlist_page("LM").await,
+        Err(Error::SessionExpired)
+    ));
+    assert!(matches!(yt.get_explore().await, Err(Error::SessionExpired)));
+    assert!(matches!(
+        yt.rate_song("v", LikeStatus::Like).await,
+        Err(Error::SessionExpired)
+    ));
+    assert!(matches!(
+        yt.delete_upload_entity("e").await,
+        Err(Error::SessionExpired)
+    ));
+    assert_eq!(server.await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn reliability_upload_finalization_is_never_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.mp3");
+    std::fs::write(&path, [42; 16]).unwrap();
+    let (yt, server) = signed(&["start", "drop", "start", "500", "start", "done"]).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.upload_song(&path).await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    assert!(matches!(
+        yt.upload_song(&path).await,
+        Ok(UploadResult::Succeeded)
+    ));
+    assert_eq!(server.await.unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn reliability_writes_do_not_confirm_unrecognized_deletions_or_transmit_missing_values() {
+    let (yt, server) = signed(&[
+        r#"{"message":"private-contents"}"#,
+        r#"{"status":"STATUS_SUCCEEDED"}"#,
+    ])
+    .await;
+    assert!(matches!(
+        yt.delete_upload_entity("private-id").await,
+        Err(Error::UnknownOutcome)
+    ));
+    let profile = TasteProfile::default();
+    assert!(matches!(
+        yt.set_tasteprofile(&["name"], Some(&profile)).await,
+        Err(Error::Invalid(_))
+    ));
+    yt.delete_upload_entity("id").await.unwrap();
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|(url, _)| url.contains("music/delete_privately_owned_entity"))
+    );
+}
+
+#[tokio::test]
+async fn reliability_rejected_and_malformed_responses_do_not_expose_body_text() {
+    let (yt, server) = signed(&[
+        r#"{"error":{"message":"private-body"}}"#,
+        r#"{"message":"private-body","invalid":}"#,
+        "[]",
+    ])
+    .await;
+    let err = yt.get_library_playlists(None).await.unwrap_err();
+    assert!(matches!(err, Error::Rejected));
+    let malformed = yt.get_library_playlists(None).await.unwrap_err();
+    assert!(matches!(malformed, Error::Json(_)));
+    assert!(matches!(
+        yt.get_library_playlists(None).await,
+        Err(Error::Format("non-object response"))
+    ));
+    for error in [err, malformed] {
+        assert!(!format!("{error:?} {error}").contains("private-body"));
+    }
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn reliability_library_uses_the_tile_link_when_title_has_no_link() {
+    let grid = sections(json!([{"gridRenderer":{"items":[
+        {"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"New playlist"}]}}},
+        {"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Mix"}]},
+         "navigationEndpoint":{"browseEndpoint":{"browseId":"VLtest"}}}}
+    ]}}]))
+    .to_string();
+    let (yt, server) = signed(&[&grid, &grid]).await;
+    let lists = yt.get_library_playlists(None).await.unwrap();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].playlist_id.as_deref(), Some("test"));
+    assert!(lists[0].tracks.is_empty());
+    let podcasts = yt.get_library_podcasts(None, None).await.unwrap();
+    assert_eq!(podcasts[0].browse_id.as_deref(), Some("VLtest"));
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn library_stops_on_empty_pages_and_rejects_repeated_tokens() {
+    let token = json!([{"nextContinuationData":{"continuation":"again"}}]);
+    let start = sections(json!([{"musicShelfRenderer":{
+        "contents":[track("One")],"continuations":token
+    }}]))
+    .to_string();
+    let page = |rows: Value| {
+        json!({"continuationContents":{"musicShelfContinuation":{
+            "contents":rows,"continuations":token
+        }}})
+        .to_string()
+    };
+    let (yt, server) = signed(&[
+        &start,
+        &page(json!([])),
+        &start,
+        &page(json!([track("Two")])),
+    ])
+    .await;
+    let songs = yt.get_library_songs(None, false, None).await.unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].title.as_deref(), Some("One"));
+    assert!(matches!(
+        yt.get_library_songs(None, false, None).await,
+        Err(Error::PaginationLoop)
+    ));
+    server.await.unwrap();
+}

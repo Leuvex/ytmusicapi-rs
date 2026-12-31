@@ -1,0 +1,55 @@
+name: Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_id:
+        description: ID of the site archive in a draft release
+        type: string
+        required: true
+      sha256:
+        description: SHA-256 of artifact.tar
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency: pages
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      # GitHub restricts draft releases to collaborators with push access.
+      contents: write
+    steps:
+      - name: Fetch and verify the static site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.asset_id }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          [[ "$ASSET_ID" =~ ^[0-9]+$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" \
+            -H 'Accept: application/octet-stream' > artifact.tar
+          echo "$SHA256  artifact.tar" | sha256sum --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: github-pages
+          path: artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: upload
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

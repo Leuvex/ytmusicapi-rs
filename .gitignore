@@ -1,0 +1,6 @@
+/target/
+.env
+headers.txt
+browser.json
+oauth.json
+test.cfg
