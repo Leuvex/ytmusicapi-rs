@@ -8,7 +8,7 @@
 use super::artists::artist_albums;
 use super::{ReadReport, Reading};
 use crate::{Album, Artist, Feedback, Playlist, PodcastSummary, Track, cards::parse};
-use crate::{Error, Result, YTMusic, content::*, page::checked_next_token};
+use crate::{Error, Pager, Result, YTMusic, content::*, page::checked_next_token};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -36,7 +36,105 @@ pub(super) enum Collection {
 }
 use Collection::*;
 
+fn library_body(id: &str, order: Option<LibraryOrder>) -> Value {
+    let mut body = json!({"browseId":id});
+    if let Some(order) = order {
+        // Opaque params from WEB_REMIX library sort menu commands. Send them unchanged.
+        body["params"] = match order {
+            LibraryOrder::AToZ => "ggMGKgQIARAA",
+            LibraryOrder::ZToA => "ggMGKgQIARAB",
+            LibraryOrder::RecentlyAdded => "ggMGKgQIABAB",
+        }
+        .into();
+    }
+    body
+}
+
+// Only collapse a prefix that repeats the previous suffix with the same occurrence IDs.
+// Different entries of one video and rows lacking an occurrence ID must stay in order.
+#[derive(Default)]
+struct Boundary(Vec<(String, String)>);
+
+fn occurrence(row: &Value) -> Option<(&str, &str)> {
+    let row = row.get(ROW)?;
+    let data = &row["playlistItemData"];
+    let edit = menu(row)
+        .iter()
+        .map(|entry| {
+            &entry["menuServiceItemRenderer"]["serviceEndpoint"]["playlistEditEndpoint"]["actions"]
+                [0]
+        })
+        .find(|e| e["setVideoId"].is_string());
+    let entry = data["playlistSetVideoId"]
+        .as_str()
+        .or_else(|| edit?["setVideoId"].as_str())?;
+    let video = data["videoId"]
+        .as_str()
+        .or_else(|| edit?["removedVideoId"].as_str())
+        .or_else(|| column(row, 0)[0]["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())?;
+    check_id(entry, "entry ID").ok()?;
+    valid_id(video).then_some((entry, video))
+}
+
+impl Boundary {
+    fn trim<'a>(&self, rows: &'a [Value]) -> &'a [Value] {
+        let Some((first, _)) = rows.first().and_then(occurrence) else {
+            return rows;
+        };
+        let Some(start) = self.0.iter().position(|(id, _)| id == first) else {
+            return rows;
+        };
+        let tail = &self.0[start..];
+        if tail.len() <= rows.len()
+            && tail
+                .iter()
+                .zip(rows)
+                .all(|((id, video), row)| occurrence(row) == Some((id.as_str(), video.as_str())))
+        {
+            &rows[tail.len()..]
+        } else {
+            rows
+        }
+    }
+
+    fn capture(rows: &[Value]) -> Self {
+        let mut keys: Vec<_> = rows
+            .iter()
+            .rev()
+            .map_while(occurrence)
+            .map(|(id, v)| (id.to_owned(), v.to_owned()))
+            .collect();
+        keys.reverse();
+        Self(keys)
+    }
+}
+
 impl YTMusic {
+    /// Reads a page of saved songs without retaining the whole library. Use `next_page` or
+    /// `into_stream` for bounded memory. Only confirmed overlaps of entry IDs are removed.
+    pub async fn get_library_songs_page(
+        &self,
+        order: Option<LibraryOrder>,
+    ) -> Result<Pager<'_, Track>> {
+        self.require_auth()?;
+        let body = library_body("FEmusic_liked_videos", order);
+        let data = self.browse_tracks(&body, None).await?;
+        let (rows, token) = Songs.page(&data, true)?;
+        let mut previous = Boundary::capture(rows);
+        let mut page = Pager::new(self, body, track_list(rows, TrackList::Regular)?);
+        page.follow(
+            crate::page::Page::SavedSongs,
+            token.map(str::to_owned),
+            move |rows| {
+                let tracks = track_list(previous.trim(rows), TrackList::Regular)?;
+                if !rows.is_empty() {
+                    previous = Boundary::capture(rows);
+                }
+                Ok(tracks)
+            },
+        );
+        Ok(page)
+    }
     /// Lists owned and saved playlists. Pass `None` to load all pages. Fetch tracks separately
     /// with [`Self::get_playlist`].
     pub async fn get_library_playlists(&self, limit: Option<usize>) -> Result<Vec<Playlist>> {
@@ -216,16 +314,8 @@ impl YTMusic {
             return Err(Error::Invalid("validation requires a limit"));
         }
         let limit = limit.unwrap_or(usize::MAX);
-        let mut body = json!({"browseId":id});
-        if let Some(order) = order {
-            // Opaque params from WEB_REMIX library sort menu commands. Send them unchanged.
-            body["params"] = match order {
-                LibraryOrder::AToZ => "ggMGKgQIARAA",
-                LibraryOrder::ZToA => "ggMGKgQIARAB",
-                LibraryOrder::RecentlyAdded => "ggMGKgQIABAB",
-            }
-            .into();
-        }
+        let body = library_body(id, order);
+        let mut boundary = Boundary::default();
         let mut results = Vec::new();
         let mut seen = HashSet::new();
         let mut token = None;
@@ -239,24 +329,48 @@ impl YTMusic {
             };
             let mut previous = None;
             for _ in 0..4 {
-                let data = self.post("browse", &body, token.as_deref()).await?;
+                let data = if matches!(kind, Songs) {
+                    self.browse_tracks(&body, token.as_deref()).await?
+                } else {
+                    self.post("browse", &body, token.as_deref()).await?
+                };
                 let (rows, next) = kind.page(&data, token.is_none())?;
-                let items = read(rows)?;
+                let items = read(if matches!(kind, Songs) {
+                    boundary.trim(rows)
+                } else {
+                    rows
+                })?;
                 let complete = items.len() >= required;
                 if best
                     .as_ref()
-                    .is_none_or(|(v, _): &(Vec<T>, _)| items.len() > v.len())
+                    .is_none_or(|(v, _, _): &(Vec<T>, _, _)| items.len() > v.len())
                 {
-                    best = Some((items, next.map(str::to_owned)));
+                    let tail = (matches!(kind, Songs) && !rows.is_empty())
+                        .then(|| Boundary::capture(rows));
+                    best = Some((items, next.map(str::to_owned), tail));
                 }
-                if complete || (next.is_none() && previous.as_deref() == Some(rows)) {
+                if complete
+                    || (next.is_none()
+                        && previous.as_ref().is_some_and(|prior| {
+                            kind.page(prior, token.is_none())
+                                .is_ok_and(|(last, _)| last == rows)
+                        }))
+                {
                     break;
                 }
-                previous = next.is_none().then(|| rows.to_vec());
+                previous = next.is_none().then_some(data);
             }
-            let (items, next) = best.ok_or(Error::Format("library page"))?;
-            if items.is_empty() && token.is_some() && next == token && !kind.verifying() {
+            let (items, next, tail) = best.ok_or(Error::Format("library page"))?;
+            if items.is_empty()
+                && tail.is_none()
+                && token.is_some()
+                && next == token
+                && !kind.verifying()
+            {
                 break;
+            }
+            if let Some(tail) = tail {
+                boundary = tail;
             }
             results.extend(items);
             let Some(next) = next.filter(|_| results.len() < limit) else {
@@ -265,7 +379,7 @@ impl YTMusic {
             if let Some(used) = token {
                 seen.insert(used);
             }
-            crate::page::check_continuation(&seen, &next)?;
+            crate::page::check_continuation(&seen, &next, self.page_limit)?;
             token = Some(next);
         }
         Ok(results)

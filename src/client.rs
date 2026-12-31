@@ -109,6 +109,7 @@ pub struct YTMusic {
     pub(crate) session: Option<crate::Session>,
     pub(crate) reads: crate::reads::Reads,
     pub(crate) request_timeout: Duration,
+    pub(crate) page_limit: usize,
     pub(crate) upload_timeout: Duration,
     pub(crate) playlist_edits: Mutex<HashMap<String, HashMap<String, usize>>>,
     pub(crate) http: reqwest::Client,
@@ -175,6 +176,7 @@ impl YTMusic {
         Ok(Self {
             http,
             request_timeout: options.timeout,
+            page_limit: 1_000,
             upload_timeout: options.timeout.max(Duration::from_secs(30 * 60)),
             reads: Default::default(),
             playlist_edits: Default::default(),

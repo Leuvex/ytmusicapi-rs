@@ -12,7 +12,8 @@ use tokio::sync::{OnceCell, Semaphore};
 pub struct ReadPolicy {
     /// Total attempts per read, including the initial request. Between one and five.
     pub max_attempts: u8,
-    /// Maximum simultaneous JSON reads. Zero disables the limit.
+    /// Maximum simultaneous JSON reads. Zero disables the limit and keeps batch reads sequential.
+    /// Positive values also enable independent batches, capped at eight workers per call.
     pub parallelism: usize,
     /// Retain up to 16 successful albums for this long. Zero only shares in-flight reads.
     pub album_ttl: Duration,
@@ -86,6 +87,10 @@ impl YTMusic {
     /// Returns aggregate read counters for this client.
     pub fn read_stats(&self) -> ReadStats {
         *self.reads.stats.lock().unwrap()
+    }
+
+    pub(crate) fn batch_parallelism(&self) -> usize {
+        self.reads.policy.parallelism.clamp(1, 8)
     }
     /// Evicts cached albums and detaches pending lookups without cancelling active callers.
     pub fn clear_cache(&self) {

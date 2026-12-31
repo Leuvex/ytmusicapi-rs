@@ -497,3 +497,39 @@ async fn queue_and_lyrics_follow_tab_types_instead_of_positions() {
     }
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn bounded_batches_preserve_positions_and_stop_on_rate_limit() {
+    let policy = ytmusicapi::ReadPolicy {
+        parallelism: 2,
+        ..Default::default()
+    };
+    let ids: Vec<_> = (0..101).map(|i| format!("id{i}")).collect();
+    let page = r#"{"queueDatas":[{"content":{"playlistPanelVideoRenderer":{"videoId":"id0"}}},{"content":{"playlistPanelVideoRenderer":{"videoId":"id50"}}}]}"#;
+    let (yt, server) = mock(&[&format!("hold:{page}"), page]).await;
+    let yt = yt.with_read_policy(policy).unwrap();
+    let input = ids.clone();
+    let tracks = tokio::spawn(async move {
+        let mut batch: Vec<_> = input[..51].iter().map(String::as_str).collect();
+        batch.push("id0");
+        yt.get_song_summaries(&batch).await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(tracks[0].as_ref().unwrap().video_id.as_deref(), Some("id0"));
+    assert_eq!(
+        tracks[50].as_ref().unwrap().video_id.as_deref(),
+        Some("id50")
+    );
+    assert_eq!(tracks[0], tracks[51]);
+    assert_eq!(server.await.unwrap().len(), 2);
+    let (yt, server) = mock(&["hold:429", "429"]).await;
+    let yt = yt.with_read_policy(policy).unwrap();
+    let batch: Vec<_> = ids.iter().map(String::as_str).collect();
+    assert!(matches!(
+        yt.get_song_summaries(&batch).await,
+        Err(Error::Http(429))
+    ));
+    assert_eq!(yt.read_stats().requests, 2);
+    assert_eq!(server.await.unwrap().len(), 2);
+}

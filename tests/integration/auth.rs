@@ -360,3 +360,63 @@ async fn oauth_limits_the_received_body() {
     ));
     server.await.unwrap();
 }
+
+#[test]
+fn header_diagnostics_never_expose_values() {
+    for (raw, line) in [
+        ("\nCookie:\nX-Goog-AuthUser: 0", Some(2)),
+        ("Cookie\nX-Goog-AuthUser\n0", Some(1)),
+        ("Cookie: private\nX-Goog-AuthUser: 0", Some(1)),
+        (
+            "Cookie: __Secure-3PAPISID=private\nX-Goog-AuthUser",
+            Some(2),
+        ),
+        (
+            "Cookie: __Secure-3PAPISID=private\nX-Goog-AuthUser\nbad\0value",
+            Some(3),
+        ),
+        ("Cookie: __Secure-3PAPISID=private", None),
+    ] {
+        let err = Session::from_browser_headers(raw).err().unwrap();
+        assert_eq!(err.line, line);
+        assert!(!format!("{err} {err:?}").contains("private"));
+        assert!(setup(raw).is_err());
+    }
+    assert!(
+        Session::from_browser_headers(
+            "Origin\nhttps://music.youtube.com\nCookie\n__Secure-3PAPISID=test\nX-Goog-AuthUser\n0"
+        )
+        .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn device_poll_recovers_from_transient_failures() {
+    let code = |expires| {
+        serde_json::from_value(json!({
+            "device_code":"test","user_code":"TEST","verification_url":"https://example.invalid",
+            "expires_in":expires,"interval":1
+        }))
+        .unwrap()
+    };
+    let (addr, server) = serve(
+        &[
+            "drop",
+            "500",
+            r#"{"access_token":"access","refresh_token":"r","expires_in":3600}"#,
+        ],
+        "ru",
+        None,
+    )
+    .await;
+    let start = tokio::time::Instant::now();
+    credentials(addr).setup_oauth(code(30)).await.unwrap();
+    assert!(start.elapsed() >= std::time::Duration::from_secs(7));
+    assert_eq!(server.await.unwrap().len(), 3);
+    let (addr, server) = serve(&["drop"], "ru", None).await;
+    assert!(matches!(
+        credentials(addr).setup_oauth(code(2)).await,
+        Err(Error::OAuth("expired_token"))
+    ));
+    assert_eq!(server.await.unwrap().len(), 1);
+}

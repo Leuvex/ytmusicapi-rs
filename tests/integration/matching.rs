@@ -101,12 +101,21 @@ async fn candidates_are_ranked_deduplicated_and_grouped() {
         item("Song", "a")
     ]);
     let page=json!({"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"title":{"simpleText":"Songs"},"contents":rows}}]}}}).to_string();
-    let (yt, server) = mock(&[&page, &page]).await;
-    assert!(yt.match_track(&Track::default()).await.is_err());
-    let found = yt
-        .match_tracks(&[title("Song"), title("Song (live)")])
-        .await
+    let (yt, server) = mock(&[&format!("hold:{page}"), &page]).await;
+    let yt = yt
+        .with_read_policy(ytmusicapi::ReadPolicy {
+            parallelism: 2,
+            ..Default::default()
+        })
         .unwrap();
+    assert!(yt.match_track(&Track::default()).await.is_err());
+    let found = tokio::spawn(async move {
+        yt.match_tracks(&[title("Song"), title("Song (live)")])
+            .await
+            .unwrap()
+    })
+    .await
+    .unwrap();
     assert_eq!(found[0].len(), 2);
     assert_eq!(found[0][0].track.video_id.as_deref(), Some("a"));
     assert_eq!(found[1][0].track.video_id.as_deref(), Some("b"));

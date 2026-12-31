@@ -536,14 +536,35 @@ async fn charts_use_headings_before_position_or_country() {
     }}]}});
     let page = response(json!([{"notice":{}},menu, chart("Weekly charts","VLW"),
         chart("По жанрам","VLG"),chart("Daily charts","VLD"),chart("By language","VLL")]));
-    let (yt, server) = mock(&[&page]).await;
-    let data = yt.get_charts("CA").await.unwrap();
+    let localized = page
+        .replace("Weekly charts", "Listas semanales")
+        .replace("По жанрам", "За жанрами")
+        .replace("Daily charts", "Tägliche Charts")
+        .replace("By language", "Par langue");
+    let (yt, server) = mock(&[&page, &localized, &page, &page]).await;
+    for bad in ["USA", " us", "XX", "U1", "日本"] {
+        assert!(matches!(
+            yt.get_charts(bad).await,
+            Err(Error::Invalid("chart country"))
+        ));
+    }
+    let data = yt.get_charts("ca").await.unwrap();
     assert_eq!(data.weekly[0].playlist_id.as_deref(), Some("W"));
     assert_eq!(data.daily[0].playlist_id.as_deref(), Some("D"));
     assert_eq!(data.genres[0].playlist_id.as_deref(), Some("G"));
     assert_eq!(data.languages[0].playlist_id.as_deref(), Some("L"));
     assert!(data.videos.is_empty());
-    server.await.unwrap();
+    let other = yt.get_charts("DE").await.unwrap();
+    assert_eq!(
+        (other.weekly, other.daily, other.genres, other.languages),
+        (data.weekly, data.daily, data.genres, data.languages)
+    );
+    yt.get_charts("").await.unwrap();
+    yt.get_charts("zz").await.unwrap();
+    let calls = server.await.unwrap();
+    assert_eq!(calls[0].1["formData"]["selectedValues"][0], "CA");
+    assert!(calls[2].1.get("formData").is_none());
+    assert_eq!(calls[3].1["formData"]["selectedValues"][0], "ZZ");
 }
 
 #[tokio::test]

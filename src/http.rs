@@ -165,6 +165,11 @@ impl YTMusic {
             .await
     }
 
+    pub(crate) async fn browse_tracks(&self, body: &Value, token: Option<&str>) -> Result<Value> {
+        self.send_api("browse", body, token, &self.remix_context(), Read::Tracks)
+            .await
+    }
+
     pub(crate) async fn send_api(
         &self,
         endpoint: &str,

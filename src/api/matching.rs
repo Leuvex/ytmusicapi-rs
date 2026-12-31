@@ -3,6 +3,7 @@ use crate::{
     Card, Error, Filter, Result, SearchOptions, SectionContents, Track, VideoType, WatchOptions,
     YTMusic,
 };
+use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
 
 /// Candidate for manual review. A mismatch never triggers a replacement.
@@ -202,11 +203,14 @@ impl YTMusic {
         Ok(results)
     }
 
-    /// Searches sequentially in input order. Stops on the first error.
+    /// Preserves input order and stops on error. Set `ReadPolicy::parallelism` to overlap searches.
     pub async fn match_tracks(&self, references: &[Track]) -> Result<Vec<Vec<TrackMatch>>> {
-        let mut out = Vec::with_capacity(references.len());
-        for track in references {
-            out.push(self.match_track(track).await?)
+        let mut out: Vec<_> = (0..references.len()).map(|_| Vec::new()).collect();
+        let mut searches = stream::iter(0..references.len())
+            .map(|i| async move { (i, self.match_track(&references[i]).await) })
+            .buffer_unordered(self.batch_parallelism());
+        while let Some((index, result)) = searches.next().await {
+            out[index] = result?;
         }
         Ok(out)
     }

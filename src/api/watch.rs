@@ -11,6 +11,7 @@ use crate::{
     page::{Page, contents},
 };
 use crate::{Pager, Queue, Track};
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -119,6 +120,7 @@ impl YTMusic {
     /// Loads up to 50 distinct video IDs per request and restores input order and duplicates.
     /// Missing or unavailable items become `None`. An empty slice needs no request. Invalid IDs or
     /// a failed batch fail the entire call. Check playback with [`Self::get_song`].
+    /// Set `ReadPolicy::parallelism` to overlap independent batches of 50 IDs.
     pub async fn get_song_summaries(&self, video_ids: &[&str]) -> Result<Vec<Option<Track>>> {
         let mut last = HashMap::new();
         let mut unique = Vec::new();
@@ -131,9 +133,16 @@ impl YTMusic {
 
         let mut tracks = vec![None; video_ids.len()];
         // Keep music/get_queue batches at 50 distinct IDs; see the 49/50/51 boundary tests.
-        for batch in unique.chunks(50) {
-            let body = json!({"videoIds": batch});
-            let response = self.post("music/get_queue", &body, None).await?;
+        let ids = unique.as_slice();
+        let mut requests = stream::iter((0..ids.len()).step_by(50))
+            .map(|start| async move {
+                let batch = &ids[start..(start + 50).min(ids.len())];
+                let body = json!({"videoIds": batch});
+                (batch, self.post("music/get_queue", &body, None).await)
+            })
+            .buffer_unordered(self.batch_parallelism());
+        while let Some((batch, response)) = requests.next().await {
+            let response = response?;
             let rows = response["queueDatas"]
                 .as_array()
                 .ok_or(Error::Format("queueDatas"))?;

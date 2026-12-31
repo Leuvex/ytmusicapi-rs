@@ -82,7 +82,7 @@ mod status;
 pub use reads::{ReadPolicy, ReadStats};
 
 pub use api::*;
-pub use auth::{DeviceCode, OAuthCredentials, Session, setup};
+pub use auth::{DeviceCode, HeaderImportError, OAuthCredentials, Session, setup};
 pub use cards::*;
 pub use client::{ClientOptions, YTMusic};
 pub use content::{Section, SectionContents};

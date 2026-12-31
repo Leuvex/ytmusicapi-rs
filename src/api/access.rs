@@ -134,7 +134,7 @@ impl YTMusic {
                 .as_str()
                 .filter(|v| !v.is_empty())
                 .ok_or(Error::Format("data.nextPageToken"))?;
-            crate::page::check_continuation(&seen, next)?;
+            crate::page::check_continuation(&seen, next, self.page_limit)?;
             seen.insert(next.into());
             token = Some(next.into());
         }
@@ -200,7 +200,7 @@ impl YTMusic {
             }
             let (_, next) = crate::page::Page::Grid.with_inline_token(grid, items);
             let Some(next) = next else { break };
-            crate::page::check_continuation(&seen, &next)?;
+            crate::page::check_continuation(&seen, &next, self.page_limit)?;
             body = json!({"continuation":next});
             seen.insert(next);
         }

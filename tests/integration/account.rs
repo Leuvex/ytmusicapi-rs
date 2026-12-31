@@ -139,10 +139,7 @@ async fn history_and_library_feedback_use_the_selected_tokens() {
         yt.get_history().await.unwrap()[0].played.as_deref(),
         Some("Today")
     );
-    assert!(matches!(
-        yt.get_history().await,
-        Err(Error::Format("history unavailable"))
-    ));
+    assert!(yt.get_history().await.unwrap().is_empty());
     assert!(matches!(
         yt.get_history().await,
         Err(Error::Format("section.contents"))
@@ -1269,4 +1266,161 @@ async fn upload_deletion_checks_beyond_empty_pages() {
         .await
         .unwrap();
     assert_eq!(server.await.unwrap().len(), 14);
+}
+
+#[tokio::test]
+async fn history_preserves_group_order_across_continuations() {
+    let mut first = sections(json!([
+        {"musicShelfRenderer":{"title":{"runs":[{"text":"Today"}]},"contents":[track("A")],
+            "continuations":[{"nextContinuationData":{"continuation":"today"}}]}},
+        {"musicShelfRenderer":{"title":{"runs":[{"text":"Yesterday"}]},"contents":[track("B")]}}
+    ]));
+    first["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]
+        ["continuations"] = json!([{"nextContinuationData":{"continuation":"older"}}]);
+    let first = first.to_string();
+    let repeat =
+        json!({"continuationContents":{"musicShelfContinuation":{"contents":[track("A")]}}})
+            .to_string();
+    let last = json!({"continuationContents":{"sectionListContinuation":{"contents":[
+        {"musicShelfRenderer":{"title":{"simpleText":"Earlier"},"contents":[],
+        "continuations":[{"nextContinuationData":{"continuation":"another"}}]}}
+    ]}}})
+    .to_string();
+    let empty = sections(json!([])).to_string();
+    let (yt, server) = signed(&[&first, &repeat, &last, &repeat, &empty, &first, "{}"]).await;
+    let items = yt.get_history().await.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|t| (t.title.as_deref().unwrap(), t.played.as_deref().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("A", "Today"),
+            ("A", "Today"),
+            ("B", "Yesterday"),
+            ("A", "Earlier")
+        ]
+    );
+    assert!(yt.get_history_page().await.unwrap().items.is_empty());
+    assert!(matches!(
+        yt.get_history().await,
+        Err(Error::Format("continuation.items"))
+    ));
+    assert_eq!(server.await.unwrap().len(), 7);
+}
+
+fn song_page(first: bool, rows: Value, token: Option<&str>) -> String {
+    let mut shelf = json!({"contents":rows});
+    if let Some(token) = token {
+        shelf["continuations"] = json!([{"nextContinuationData":{"continuation":token}}]);
+    }
+    if first {
+        sections(json!([{"musicShelfRenderer":shelf}]))
+    } else {
+        json!({"continuationContents":{"musicShelfContinuation":shelf}})
+    }
+    .to_string()
+}
+
+#[tokio::test]
+async fn saved_song_pages_preserve_distinct_occurrences_and_progress() {
+    use std::sync::Arc;
+    let row = |id: &str| {
+        let mut r = track("repeat");
+        r["musicResponsiveListItemRenderer"]["playlistItemData"] =
+            json!({"videoId":"v","playlistSetVideoId":id});
+        r
+    };
+    let first = song_page(true, json!([row("one"), row("two=")]), Some("A"));
+    let second = song_page(
+        false,
+        json!([row("two="), row("three"), track("repeat")]),
+        Some("B"),
+    );
+    let last = song_page(false, json!([track("repeat")]), None);
+    let repeated = song_page(false, json!([row("one"), row("two=")]), Some("A"));
+    let (yt, server) = signed(&[
+        &first, &second, &last, &first, &second, &last, &first, &second, &first, &first, &first,
+        &first, &second, &second, &second, &second, &last, &first, &repeated,
+    ])
+    .await;
+    let all = yt.get_library_songs(None, false, None).await.unwrap();
+    assert_eq!(all.len(), 5);
+    let yt = Arc::new(yt);
+    let mut page = yt
+        .get_library_songs_page(None)
+        .await
+        .unwrap()
+        .into_owned(&yt)
+        .unwrap();
+    assert_eq!(page.pages_loaded(), 1);
+    assert!(page.next_page().await.unwrap());
+    assert_eq!((page.items.len(), page.pages_loaded()), (2, 2));
+    let page = tokio::spawn(async move {
+        page.load_all().await.unwrap();
+        page
+    })
+    .await
+    .unwrap();
+    assert_eq!(page.pages_loaded(), 3);
+    assert_eq!(page.items, all[2..]);
+    assert!(matches!(
+        page.into_owned(&Arc::new(YTMusic::new().unwrap())),
+        Err(Error::Invalid("pager client"))
+    ));
+    let yt = Arc::into_inner(yt).unwrap().with_page_limit(1).unwrap();
+    let mut page = yt.get_library_songs_page(None).await.unwrap();
+    assert!(matches!(
+        page.load_all().await,
+        Err(Error::Format("pagination.limit"))
+    ));
+    assert_eq!((page.pages_loaded(), page.items.len()), (2, 4));
+    assert!(page.has_next());
+    let yt = yt.with_page_limit(2).unwrap();
+    assert_eq!(
+        yt.get_library_songs(Some(5), true, None).await.unwrap(),
+        all
+    );
+    assert!(matches!(
+        yt.get_library_songs(None, false, None).await,
+        Err(Error::PaginationLoop)
+    ));
+    assert_eq!(server.await.unwrap().len(), 19);
+    for n in [0, 100_001] {
+        assert!(YTMusic::new().unwrap().with_page_limit(n).is_err());
+    }
+}
+
+#[tokio::test]
+async fn saved_song_stream_releases_previous_pages() {
+    use futures_util::StreamExt;
+    let rows = Value::Array(vec![track("same"); 20]);
+    // Two consecutive empty pages still advance beyond the default 1,000 continuations.
+    let pages: Vec<_> = (0..1002)
+        .map(|n| {
+            song_page(
+                n == 0,
+                if matches!(n, 500 | 501) {
+                    json!([])
+                } else {
+                    rows.clone()
+                },
+                (n < 1001).then_some(n.to_string()).as_deref(),
+            )
+        })
+        .collect();
+    let (yt, server) = signed(&pages.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    drop(pages);
+    let yt = yt.with_page_limit(1001).unwrap();
+    let mut stream = std::pin::pin!(yt.get_library_songs_page(None).await.unwrap().into_stream());
+    let mut count = 0;
+    while let Some(items) = stream.next().await {
+        let items = items.unwrap();
+        assert_eq!(items.len(), 20);
+        count += items.len();
+        let empty = if count > 10_000 { 2 } else { 0 };
+        assert_eq!(yt.read_stats().requests as usize, count / 20 + empty);
+    }
+    assert_eq!(count, 20_000);
+    assert_eq!(server.await.unwrap().len(), 1002);
 }

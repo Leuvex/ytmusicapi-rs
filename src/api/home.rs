@@ -104,7 +104,8 @@ impl Pager<'_, Section> {
         if filter.is_some_and(|f| f.selected) {
             return Ok(());
         }
-        *self = self.client.home_page(filter).await?;
+        let next = self.client.as_ref().home_page(filter).await?;
+        *self = next.with_client(self.client.clone());
         Ok(())
     }
 }

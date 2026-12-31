@@ -20,7 +20,14 @@ async fn library_filters_are_local_and_switch_only_after_parsing() {
     let songs = sections(json!([{"musicShelfRenderer":{"contents":[track("Title")]}}])).to_string();
     let first = grid(true);
     let (yt, server) = signed(&[&first, "{}", &songs, &first]).await;
-    let mut page = yt.get_library_page().await.unwrap();
+    let yt = std::sync::Arc::new(yt);
+    let mut page = yt
+        .get_library_page()
+        .await
+        .unwrap()
+        .into_owned(&yt)
+        .unwrap();
+    drop(yt);
     assert_eq!(page.library_filters()[0].title, "Tracks");
     assert!(
         !serde_json::to_string(page.library_filters())
@@ -39,6 +46,7 @@ async fn library_filters_are_local_and_switch_only_after_parsing() {
     );
     assert!(!page.has_next());
     page.apply_library_filter(None).await.unwrap();
+    assert_eq!(page.pages_loaded(), 1);
     assert_eq!(page.items.len(), 2);
     let req = server.await.unwrap();
     assert_eq!(req[1].1["params"], "opaque");

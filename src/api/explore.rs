@@ -125,9 +125,14 @@ impl YTMusic {
         crate::cards::rows(items, "grid.item")
     }
 
-    /// Loads regional charts. Use a country code or `ZZ` for global charts. Available sections
-    /// depend on the region.
+    /// Loads regional charts. Use a supported two-letter country code (case insensitive),
+    /// `ZZ` for global charts or an empty string for the service default.
     pub async fn get_charts(&self, country: &str) -> Result<Charts> {
+        let code = country.to_ascii_uppercase();
+        let country = code.as_str();
+        if !matches!(country, "" | "ZZ") && !crate::locale::REGIONS.contains(&country) {
+            return Err(Error::Invalid("chart country"));
+        }
         let mut body = json!({"browseId":"FEmusic_charts"});
         if !country.is_empty() {
             body["formData"] = json!({"selectedValues":[country]});
@@ -339,17 +344,58 @@ fn chart_group<'a>(shelf: &Value, charts: &'a mut Charts) -> Option<&'a mut Vec<
     let mut videos = false;
     for word in title.to_lowercase().split(|c: char| !c.is_alphabetic()) {
         match word {
-            "genre" | "genres" | "жанры" | "жанрам" => return Some(&mut charts.genres),
-            "language" | "languages" | "языки" | "языкам" => {
+            "genre" | "genres" | "жанры" | "жанрам" | "жанрами" | "género" | "géneros"
+            | "gêneros" | "generi" | "ジャンル別" => return Some(&mut charts.genres),
+            "language" | "languages" | "языки" | "языкам" | "мовами" | "langue" | "langues"
+            | "sprachen" | "sprache" | "idioma" | "idiomas" | "lingue" | "言語別" => {
                 return Some(&mut charts.languages);
             }
-            "daily" | "ежедневно" | "ежедневные" | "день" => {
+            "daily"
+            | "ежедневно"
+            | "ежедневные"
+            | "день"
+            | "щодня"
+            | "щоденні"
+            | "diario"
+            | "diarios"
+            | "diárias"
+            | "diários"
+            | "quotidien"
+            | "quotidiens"
+            | "täglich"
+            | "tägliche"
+            | "giornaliere"
+            | "デイリー" => {
                 return Some(&mut charts.daily);
             }
-            "weekly" | "еженедельно" | "еженедельные" | "неделю" => {
+            "weekly"
+            | "еженедельно"
+            | "еженедельные"
+            | "неделю"
+            | "щотижня"
+            | "щотижневі"
+            | "тиждень"
+            | "semanal"
+            | "semanales"
+            | "semanais"
+            | "hebdomadaire"
+            | "hebdomadaires"
+            | "wöchentlich"
+            | "wöchentliche"
+            | "settimanali"
+            | "ウィークリー" => {
                 return Some(&mut charts.weekly);
             }
-            "videos" | "клипы" | "видео" => videos = true,
+            "videos"
+            | "клипы"
+            | "видео"
+            | "відео"
+            | "кліпи"
+            | "vidéos"
+            | "vídeos"
+            | "video"
+            | "musikvideos"
+            | "ミュージックビデオ" => videos = true,
             _ => {}
         }
     }

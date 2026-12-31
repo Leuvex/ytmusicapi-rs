@@ -40,18 +40,18 @@
 
 Use **Rust 1.89 or newer**. The Cargo package is `ytmusic-client`; import it as `ytmusicapi` in Rust.
 
-To use Git tag `v1.3.0`, add these dependencies to your app's `Cargo.toml`:
+Once published, use Git tag `v1.4.0` by adding these dependencies to your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.3.0" }
+ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.4.0" }
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
-Once 1.3.0 is available on crates.io, you can replace the `ytmusic-client` line with:
+Once 1.4.0 is available on crates.io, you can replace the `ytmusic-client` line with:
 
 ```toml
-ytmusic-client = "1.3.0"
+ytmusic-client = "1.4.0"
 ```
 
 For a local checkout next to your app, use `ytmusic-client = { path = "../ytmusicapi-rs" }`.
@@ -84,6 +84,30 @@ async fn main() -> Result<()> {
 `search` returns a `Vec<Card>`. `Card::track()` borrows a `Track` from `Card::Song`, `Card::Video` or `Card::Track`. It returns `None` for other variants. You can also [match on the card](https://leuvex.github.io/ytmusicapi-rs/en/examples/demo-typed) to handle each result type. Albums, playlists and queues own their `Vec<Track>` lists.
 
 For [lyrics](https://leuvex.github.io/ytmusicapi-rs/en/examples/demo-lyrics), use the track's `video_id` to [load the playback queue](https://leuvex.github.io/ytmusicapi-rs/en/api/get-watch-playlist). If `queue.lyrics` is `Some(lyrics_id)`, call [`yt.get_lyrics(&lyrics_id, true).await?`](https://leuvex.github.io/ytmusicapi-rs/en/api/get-lyrics) to request timestamps.
+
+## Read large collections
+
+Use `get_library_songs_page` or `get_history_page` with a signed-in client. Process each page before advancing to keep earlier tracks out of memory. For a stream, use `into_stream()` with `futures-util`. To move a pager into a task, create the client in an `Arc` and call `page.into_owned(&client)?` with that same instance.
+
+```rust
+use ytmusicapi::{ReadPolicy, Result, YTMusic};
+
+async fn count_saved(yt: YTMusic) -> Result<usize> {
+    let yt = yt.with_page_limit(2_000)?.with_read_policy(ReadPolicy {
+        parallelism: 4,
+        ..Default::default()
+    })?;
+    let mut page = yt.get_library_songs_page(None).await?;
+    let mut count = page.items.len();
+    while page.next_page().await? {
+        count += page.items.len();
+        println!("{} pages", page.pages_loaded());
+    }
+    Ok(count)
+}
+```
+
+`parallelism` overlaps independent requests in `get_song_summaries` and `match_tracks` while preserving input order. The default is sequential. Page continuations depend on earlier responses and are fetched in order. The default limit is 1,000 continuations. More pages require `with_page_limit` (1–100,000). Repeated tokens still stop the read.
 
 ## Preview a playlist file
 

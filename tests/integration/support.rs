@@ -169,6 +169,7 @@ pub async fn serve(
     let responses: Vec<_> = responses.iter().map(ToString::to_string).collect();
     let server = tokio::spawn(async move {
         let mut calls = Vec::new();
+        let mut held: Option<(BufReader<TlsStream<TcpStream>>, String)> = None;
         while calls.len() < responses.len() {
             let mut socket = accept(&listener).await;
             let mut line = String::new();
@@ -312,6 +313,9 @@ pub async fn serve(
             } else {
                 response
             };
+            // A sequential client cannot obtain the first reply until it sends a second request.
+            let wait = response.starts_with("hold:");
+            let response = response.strip_prefix("hold:").unwrap_or(response);
             let status = match response {
                 "429" | "429-date" | "429-long" | "429-bad" => "429 Too Many Requests",
                 "400" => "400 Bad Request",
@@ -343,8 +347,15 @@ pub async fn serve(
                 "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{response}",
                 response.len()
             );
+            if wait {
+                assert!(held.replace((socket, msg)).is_none());
+                continue;
+            }
             socket.write_all(msg.as_bytes()).await.unwrap();
             socket.shutdown().await.unwrap();
+            if let Some((mut peer, reply)) = held.take() {
+                peer.write_all(reply.as_bytes()).await.unwrap();
+            }
         }
         calls
     });

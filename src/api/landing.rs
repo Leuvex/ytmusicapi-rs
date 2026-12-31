@@ -214,6 +214,7 @@ impl Pager<'_, Card> {
             .ok_or(Error::Invalid("library sort"))?;
         let mut next = self
             .client
+            .as_ref()
             .landing(json!({"continuation":sort.token}), Reading::Normal)
             .await?;
         if next.library_sorts.is_empty() {
@@ -222,7 +223,7 @@ impl Pager<'_, Card> {
         if next.library_filters().is_empty() {
             next.library_filters = self.library_filters.take();
         }
-        *self = next;
+        *self = next.with_client(self.client.clone());
         Ok(())
     }
     /// Localized library filters. Empty for non-library pages.
@@ -245,7 +246,8 @@ impl Pager<'_, Card> {
         } else {
             json!({"browseId":LANDING})
         };
-        *self = self.client.landing(body, Reading::Normal).await?;
+        let next = self.client.as_ref().landing(body, Reading::Normal).await?;
+        *self = next.with_client(self.client.clone());
         Ok(())
     }
 }

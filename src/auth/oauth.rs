@@ -71,6 +71,10 @@ impl OAuthCredentials {
         form.push(("client_id", &self.client_id));
         let response = self.http.post(url).form(&form).send().await?;
         let status = response.status();
+        // Device polling may encounter a proxy's non-JSON error page.
+        if matches!(status.as_u16(), 500 | 502..=504) {
+            return Err(Error::Http(status.as_u16()));
+        }
         let bytes =
             crate::http::read_body(response, 1024 * 1024, Error::OAuth("response too large"))
                 .await?;
@@ -107,7 +111,9 @@ impl OAuthCredentials {
     }
 
     /// Waits for authorization and consumes both credentials and code. Cancel the task to stop
-    /// waiting. Request a new code after expiration. Persist the session with [`Session::save`].
+    /// waiting. Transient network failures and HTTP 500/502–504 double the polling interval
+    /// within the original deadline. Request a new code after expiration. Persist the session
+    /// with [`Session::save`].
     pub async fn setup_oauth(self, code: DeviceCode) -> Result<Session> {
         let deadline = code
             .issued
@@ -121,6 +127,9 @@ impl OAuthCredentials {
         let poll = async {
             loop {
                 sleep(Duration::from_secs(interval.min(code.expires_in))).await;
+                if Instant::now() >= deadline {
+                    return Err(Error::OAuth("expired_token"));
+                }
                 match self
                     .request(
                         TOKEN_URL,
@@ -134,6 +143,12 @@ impl OAuthCredentials {
                 {
                     Err(Error::OAuth("authorization_pending")) => continue,
                     Err(Error::OAuth("slow_down")) => interval = interval.saturating_add(5),
+                    Err(Error::Network(e))
+                        if e.is_connect() || e.is_timeout() || e.is_body() || e.is_request() =>
+                    {
+                        interval = interval.saturating_mul(2);
+                    }
+                    Err(Error::Http(500 | 502..=504)) => interval = interval.saturating_mul(2),
                     result => return result,
                 }
             }

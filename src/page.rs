@@ -6,7 +6,10 @@
 
 use crate::{Error, HomeFilter, Result, YTMusic};
 use serde_json::{Value, json};
-use std::collections::{HashSet, VecDeque};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+};
 
 pub(crate) fn tab_content(tabs: &Value, fallback: usize) -> &Value {
     let selected = crate::content::list(tabs)
@@ -16,18 +19,18 @@ pub(crate) fn tab_content(tabs: &Value, fallback: usize) -> &Value {
     &selected.unwrap_or(&tabs[fallback]["tabRenderer"])["content"]
 }
 
-fn check_page_limit(loaded: usize) -> Result<()> {
-    if loaded >= 1000 {
+fn check_page_limit(loaded: usize, limit: usize) -> Result<()> {
+    if loaded >= limit {
         return Err(Error::Format("pagination.limit"));
     }
     Ok(())
 }
 
-pub(crate) fn check_continuation(seen: &HashSet<String>, token: &str) -> Result<()> {
+pub(crate) fn check_continuation(seen: &HashSet<String>, token: &str, limit: usize) -> Result<()> {
     if seen.contains(token) {
         return Err(Error::PaginationLoop);
     }
-    check_page_limit(seen.len())
+    check_page_limit(seen.len(), limit)
 }
 
 pub(crate) fn section_list(response: &Value) -> Result<&Value> {
@@ -50,6 +53,9 @@ pub(crate) fn contents(section: &Value) -> Result<&[Value]> {
 #[derive(Clone, Copy)]
 pub(crate) enum Page {
     Home,
+    History,
+    HistoryShelf,
+    SavedSongs,
     Search,
     Playlist,
     Grid,
@@ -157,20 +163,28 @@ impl Cursor {
         let Some(token) = self.token.as_deref() else {
             return Ok(Vec::new());
         };
-        check_continuation(&self.seen, token)?;
+        check_continuation(&self.seen, token, client.page_limit)?;
         let (endpoint, key) = match self.kind {
-            Page::Shelf | Page::Suggestions => ("browse", "musicShelfContinuation"),
+            Page::Shelf | Page::Suggestions | Page::HistoryShelf | Page::SavedSongs => {
+                ("browse", "musicShelfContinuation")
+            }
             Page::Playlist | Page::PlaylistShelf => ("browse", "musicPlaylistShelfContinuation"),
             Page::Queue { .. } | Page::Radio => ("next", "playlistPanelContinuation"),
             Page::Grid => ("browse", "gridContinuation"),
-            Page::Home => ("browse", "sectionListContinuation"),
+            Page::Home | Page::History => ("browse", "sectionListContinuation"),
             Page::Search => ("search", "musicShelfContinuation"),
         };
+        let tracks = matches!(
+            self.kind,
+            Page::History | Page::HistoryShelf | Page::SavedSongs
+        );
         // A trailing continuation item uses a body token; a shelf token goes in the URL.
         let response = if matches!(self.kind, Page::Playlist) {
             client
                 .post(endpoint, &json!({"continuation":token}), None)
                 .await?
+        } else if tracks {
+            client.browse_tracks(body, Some(token)).await?
         } else {
             client.post(endpoint, body, Some(token)).await?
         };
@@ -196,6 +210,8 @@ impl Cursor {
             let (kind, next) = if playlist {
                 checked_next_token(page)?;
                 Page::PlaylistShelf.with_inline_token(page, rows)
+            } else if tracks {
+                (self.kind, checked_next_token(page)?.map(str::to_owned))
             } else if matches!(self.kind, Page::Grid | Page::Shelf) {
                 self.kind.with_inline_token(page, rows)
             } else {
@@ -209,7 +225,11 @@ impl Cursor {
             self.seen.insert(used);
         }
         // Even an empty page can advance. A repeated playlist cursor is unsafe for edits.
-        if playlist || !items.is_empty() || next.as_ref().is_some_and(|t| !self.seen.contains(t)) {
+        if playlist
+            || tracks
+            || !items.is_empty()
+            || next.as_ref().is_some_and(|t| !self.seen.contains(t))
+        {
             self.kind = kind;
             self.token = next;
         }
@@ -217,27 +237,63 @@ impl Cursor {
     }
 }
 
-type Parser<T> = Box<dyn Fn(&[Value]) -> Result<Vec<T>> + Send + Sync>;
+type Parser<T> = Box<dyn FnMut(&[Value], &mut Vec<Pending<T>>) -> Result<Vec<T>> + Send + Sync>;
+
+pub(crate) struct Pending<T> {
+    cursor: Cursor,
+    parse: Parser<T>,
+    // Rows of later history groups must follow every continuation of the current group.
+    pub(crate) after: Vec<T>,
+}
+
+impl<T> Pending<T> {
+    pub(crate) fn new(
+        kind: Page,
+        token: String,
+        parse: impl FnMut(&[Value], &mut Vec<Self>) -> Result<Vec<T>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            cursor: Cursor::new(kind, Some(token)),
+            parse: Box::new(parse),
+            after: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum PageClient<'a> {
+    Borrowed(&'a YTMusic),
+    Owned(Arc<YTMusic>),
+}
+
+impl AsRef<YTMusic> for PageClient<'_> {
+    fn as_ref(&self) -> &YTMusic {
+        match self {
+            Self::Borrowed(yt) => yt,
+            Self::Owned(yt) => yt,
+        }
+    }
+}
 
 /// A page of results tied to the client and the original request. Start a new pager for a
 /// different query.
 pub struct Pager<'a, T> {
     /// Current items in service order.
     pub items: Vec<T>,
-    pub(crate) client: &'a YTMusic,
+    pub(crate) client: PageClient<'a>,
     pub(crate) home_filters: Box<[HomeFilter]>,
     pub(crate) library_sorts: Box<[crate::LibrarySort]>,
     pub(crate) library_filters: Option<Vec<crate::LibraryFilter>>,
     body: Value,
     // A filtered search can have several shelves, each with its own continuation.
-    pending: VecDeque<(Cursor, Parser<T>)>,
+    pub(crate) pending: VecDeque<Pending<T>>,
     loaded: usize,
 }
 
 impl<'a, T> Pager<'a, T> {
     pub(crate) fn new(client: &'a YTMusic, body: Value, items: Vec<T>) -> Self {
         Self {
-            client,
+            client: PageClient::Borrowed(client),
             body,
             items,
             home_filters: Box::default(),
@@ -252,12 +308,40 @@ impl<'a, T> Pager<'a, T> {
         &mut self,
         kind: Page,
         token: Option<String>,
-        parse: impl Fn(&[Value]) -> Result<Vec<T>> + Send + Sync + 'static,
+        mut parse: impl FnMut(&[Value]) -> Result<Vec<T>> + Send + Sync + 'static,
     ) {
-        if token.is_some() {
+        if let Some(token) = token {
             self.pending
-                .push_back((Cursor::new(kind, token), Box::new(parse)));
+                .push_back(Pending::new(kind, token, move |rows, _| parse(rows)));
         }
+    }
+
+    /// Keep a pager in application state or move it into a task. Pass the exact client that
+    /// created it, already held in an `Arc`. No extra request or account change is performed.
+    pub fn into_owned(self, client: &Arc<YTMusic>) -> Result<Pager<'static, T>> {
+        if !std::ptr::eq(self.client.as_ref(), client.as_ref()) {
+            return Err(Error::Invalid("pager client"));
+        }
+        Ok(self.with_client(PageClient::Owned(client.clone())))
+    }
+
+    pub(crate) fn with_client<'b>(self, client: PageClient<'b>) -> Pager<'b, T> {
+        Pager {
+            client,
+            items: self.items,
+            home_filters: self.home_filters,
+            library_sorts: self.library_sorts,
+            library_filters: self.library_filters,
+            body: self.body,
+            pending: self.pending,
+            loaded: self.loaded,
+        }
+    }
+
+    /// Number of successfully decoded pages, counting the initial response and empty pages.
+    /// Changing a filter or sort starts a new count.
+    pub fn pages_loaded(&self) -> usize {
+        self.loaded + 1
     }
 
     /// Checks for a continuation without making a request. The next page may still be empty.
@@ -267,7 +351,7 @@ impl<'a, T> Pager<'a, T> {
 
     /// Loads the next nonempty page and replaces `items` on success. Returns `false` at the end
     /// and leaves the last page intact. A failed read can be retried. Repeated tokens return
-    /// [`Error::PaginationLoop`]. After 1,000 continuations the pager returns
+    /// [`Error::PaginationLoop`]. After the configured limit (default 1,000 continuations) the pager returns
     /// `Error::Format("pagination.limit")` without sending another request.
     pub async fn next_page(&mut self) -> Result<bool> {
         if let Some(items) = self.more().await? {
@@ -313,12 +397,25 @@ impl<'a, T> Pager<'a, T> {
     }
 
     async fn more(&mut self) -> Result<Option<Vec<T>>> {
-        while let Some((cursor, parse)) = self.pending.front_mut() {
-            check_page_limit(self.loaded)?;
-            let items = cursor.load(self.client, &self.body, &*parse).await?;
+        while let Some(Pending {
+            cursor,
+            parse,
+            after,
+        }) = self.pending.front_mut()
+        {
+            let yt = self.client.as_ref();
+            check_page_limit(self.loaded, yt.page_limit)?;
+            let mut extra = Vec::new();
+            let mut items = cursor
+                .load(yt, &self.body, |rows| parse(rows, &mut extra))
+                .await?;
             self.loaded += 1;
             if cursor.token.is_none() {
+                items.append(after);
                 self.pending.pop_front();
+            }
+            for nested in extra.into_iter().rev() {
+                self.pending.push_front(nested);
             }
             if !items.is_empty() {
                 return Ok(Some(items));
@@ -339,6 +436,16 @@ impl<'a, T> Pager<'a, T> {
 }
 
 impl YTMusic {
+    /// Sets the maximum continuation count per traversal (1 to 100,000, default 1,000).
+    /// The initial response is free. Repeated tokens are still rejected.
+    pub fn with_page_limit(mut self, limit: usize) -> Result<Self> {
+        if !(1..=100_000).contains(&limit) {
+            return Err(Error::Invalid("page limit"));
+        }
+        self.page_limit = limit;
+        Ok(self)
+    }
+
     pub(crate) async fn extend<T>(
         &self,
         kind: Page,

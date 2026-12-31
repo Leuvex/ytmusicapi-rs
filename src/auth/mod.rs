@@ -8,7 +8,7 @@
 mod browser;
 mod oauth;
 
-pub use browser::setup;
+pub use browser::{HeaderImportError, setup};
 pub use oauth::{DeviceCode, OAuthCredentials};
 
 use crate::{Error, Result, YTMusic};
