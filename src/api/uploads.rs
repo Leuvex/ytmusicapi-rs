@@ -19,6 +19,8 @@ use tokio_util::io::ReaderStream;
 
 // Client-side upload policy: reject files at or above 300 MiB before opening a slot.
 const MAX_BYTES: u64 = 300 * 1024 * 1024;
+const TRACKS: &str = "FEmusic_library_privately_owned_tracks";
+const RELEASES: &str = "FEmusic_library_privately_owned_releases";
 
 /// Result of sending a local audio file.
 pub enum UploadResult {
@@ -26,6 +28,18 @@ pub enum UploadResult {
     Succeeded,
     /// The server rejected the upload. Inspect the HTTP response privately.
     Rejected(reqwest::Response),
+}
+
+fn deletion_notice(response: &Value) -> bool {
+    let actions = list(&response["actions"]);
+    response.get("status").is_none()
+        && response.get("error").is_none()
+        && actions.len() == 2
+        && actions.iter().any(|a| a["hideEnclosingAction"].is_object())
+        && actions.iter().any(|a| {
+            a["addToToastAction"]["item"]["notificationActionRenderer"]["responseText"]["runs"][0]["text"]
+                .as_str().is_some_and(|text|!text.is_empty())
+        })
 }
 
 impl YTMusic {
@@ -36,7 +50,7 @@ impl YTMusic {
         order: Option<LibraryOrder>,
     ) -> Result<Vec<Track>> {
         self.library(
-            "FEmusic_library_privately_owned_tracks",
+            TRACKS,
             Collection::Uploads,
             limit,
             order,
@@ -52,7 +66,7 @@ impl YTMusic {
         order: Option<LibraryOrder>,
     ) -> Result<Vec<Album>> {
         self.library(
-            "FEmusic_library_privately_owned_releases",
+            RELEASES,
             Collection::Albums,
             limit,
             order,
@@ -125,7 +139,8 @@ impl YTMusic {
 
     /// Deletes an uploaded track by entity ID or an album by browse ID. Deleting an album removes
     /// all its tracks from the account. Local files are unaffected. Check the collection
-    /// afterwards.
+    /// afterwards. A notification without a status may require reading the upload collection.
+    /// If removal cannot be verified, the method returns [`Error::UnknownOutcome`].
     pub async fn delete_upload_entity(&self, id: &str) -> Result<()> {
         let entity = id
             .strip_prefix("FEmusic_library_privately_owned_release_detail")
@@ -144,6 +159,33 @@ impl YTMusic {
             }
             // This endpoint also acknowledges deletion with an empty payload.
             None if metadata_only(&result) => {}
+            // A toast and a dismissed dialog do not tell us whether deletion succeeded.
+            None if deletion_notice(&result) => {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                // Normal listing skips placeholders. For verification every row must have an ID.
+                let keys = if entity == id {
+                    self.library(TRACKS, Collection::Uploads, None, None, false, |rows| {
+                        rows.iter()
+                            .map(|row| upload_id(&row[ROW]).map(str::to_owned))
+                            .collect()
+                    })
+                    .await
+                } else {
+                    self.library(RELEASES, Collection::Albums, None, None, false, |rows| {
+                        rows.iter()
+                            .map(|row| {
+                                tile_browse_id(&row[TILE])
+                                    .map(str::to_owned)
+                                    .ok_or(Error::Format("artist.album.browseId"))
+                            })
+                            .collect()
+                    })
+                    .await
+                };
+                if !keys.is_ok_and(|keys| keys.iter().all(|key| key != id && key != entity)) {
+                    return Err(Error::UnknownOutcome);
+                }
+            }
             _ => return Err(Error::UnknownOutcome),
         }
         Ok(())
@@ -220,12 +262,16 @@ pub(super) fn uploaded_tracks(rows: &[Value]) -> Result<Vec<Track>> {
         .collect()
 }
 
-fn uploaded_track(v: &Value) -> Result<Track> {
-    let entity = menu(v).iter().find_map(|action| {
+fn upload_id(v: &Value) -> Result<&str> {
+    menu(v).iter().find_map(|action| {
         let dialog = &action["menuNavigationItemRenderer"]["navigationEndpoint"]["confirmDialogEndpoint"]
             ["content"]["confirmDialogRenderer"];
         dialog["confirmButton"]["buttonRenderer"]["command"]["musicDeletePrivatelyOwnedEntityCommand"]["entityId"].as_str()
-    }).ok_or(Error::Format("upload.entityId"))?;
+    }).filter(|id|!id.is_empty()).ok_or(Error::Format("upload.entityId"))
+}
+
+fn uploaded_track(v: &Value) -> Result<Track> {
+    let entity = upload_id(v)?;
     let id = queue_id(v).ok_or(Error::Format("upload.videoId"))?;
     let duration_text = &v["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"];
     let length = duration_text["runs"][0]["text"].as_str();

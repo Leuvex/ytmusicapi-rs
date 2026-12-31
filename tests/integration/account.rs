@@ -1126,3 +1126,59 @@ async fn account_switcher_preserves_service_order_across_named_sections() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn deletion_notification_requires_a_successful_read_back() {
+    let notice=json!({"actions":[{"addToToastAction":{"item":{"notificationActionRenderer":{"responseText":{"runs":[{"text":"Notice"}]}}}}},{"hideEnclosingAction":{}}]}).to_string();
+    let empty = sections(json!([{"musicShelfRenderer":{"contents":[]}}])).to_string();
+    let mut song = track("Still here");
+    song["musicResponsiveListItemRenderer"]["menu"] = json!({"menuRenderer":{"items":[
+        {"menuServiceItemRenderer":{"serviceEndpoint":{"queueAddEndpoint":{"queueTarget":{"videoId":"v"}}}}},
+        {"menuNavigationItemRenderer":{"navigationEndpoint":{"confirmDialogEndpoint":{"content":{"confirmDialogRenderer":{
+            "confirmButton":{"buttonRenderer":{"command":{"musicDeletePrivatelyOwnedEntityCommand":{"entityId":"track"}}}}
+        }}}}}}
+    ]}});
+    let present = sections(json!([{"musicShelfRenderer":{"contents":[song]}}])).to_string();
+    let (yt, server) = signed(&[
+        &notice,
+        &empty,
+        &notice,
+        &present,
+        &notice,
+        "{}",
+        r#"{"actions":[{"hideEnclosingAction":{}}]}"#,
+    ])
+    .await;
+    yt.delete_upload_entity("track").await.unwrap();
+    for _ in 0..3 {
+        assert!(matches!(
+            yt.delete_upload_entity("track").await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 7);
+    for i in [1, 3, 5] {
+        assert_eq!(
+            calls[i].1["browseId"],
+            "FEmusic_library_privately_owned_tracks"
+        );
+    }
+    let unknown =
+        sections(json!([{"musicShelfRenderer":{"contents":[track("No menu")]}}])).to_string();
+    let grid = sections(json!([{"gridRenderer":{"items":[]}}])).to_string();
+    let (yt, server) = signed(&[&notice, &unknown, &notice, &grid]).await;
+    assert!(matches!(
+        yt.delete_upload_entity("track").await,
+        Err(Error::UnknownOutcome)
+    ));
+    yt.delete_upload_entity("FEmusic_library_privately_owned_release_detailalbum")
+        .await
+        .unwrap();
+    let calls = server.await.unwrap();
+    assert_eq!(calls[2].1["entityId"], "album");
+    assert_eq!(
+        calls[3].1["browseId"],
+        "FEmusic_library_privately_owned_releases"
+    );
+}

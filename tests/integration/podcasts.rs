@@ -88,3 +88,78 @@ async fn reliability_podcast_checks_episode_rows_and_keeps_empty_seasons() {
     ));
     assert_eq!(server.await.unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn episode_playlist_follows_only_a_matching_show_link() {
+    let row = |id: &str| {
+        json!({"musicResponsiveListItemRenderer":{
+            "overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":{
+                "watchEndpoint":{"watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_PODCAST_EPISODE"}}}
+            }}}}},
+            "flexColumns":[{},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"navigationEndpoint":{"browseEndpoint":{"browseId":id}}}]}}}]
+        }})
+    };
+    let page = |tab: Value, shelf: Value| {
+        json!({"contents":{"twoColumnBrowseResultsRenderer":{
+            "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":tab}}}],
+            "secondaryContents":{"sectionListRenderer":{"contents":[shelf]}}
+        }}})
+        .to_string()
+    };
+    let no_header = |id: &str| {
+        page(
+            json!({}),
+            json!({"musicPlaylistShelfRenderer":{"contents":[row(id)]}}),
+        )
+    };
+    let title = json!({"contents":[{"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Show"}]}}}]});
+    let show = page(
+        title.clone(),
+        json!({"musicShelfRenderer":{"contents":[{"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"Episode"}]}}}]}}),
+    );
+    let (yt, server) = mock(&[&no_header("MPSPPL1"), &show, &no_header("MPSPother")]).await;
+    let list = yt.get_episodes_playlist(Some("VLPL1")).await.unwrap();
+    assert_eq!(list.title, "Show");
+    assert_eq!(list.episodes[0].title.as_deref(), Some("Episode"));
+    assert!(list.privacy().is_none());
+    assert!(matches!(
+        yt.get_episodes_playlist(Some("PL1")).await,
+        Err(Error::Format(_))
+    ));
+    let calls = server.await.unwrap();
+    assert_eq!(calls[1].1["browseId"], "MPSPPL1");
+    let next=json!({"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[track("Next")]}}}).to_string();
+    let saved = page(
+        title,
+        json!({"musicPlaylistShelfRenderer":{"contents":[track("Saved")],
+            "continuations":[{"nextContinuationData":{"continuation":"more"}}]}}),
+    );
+    let (yt, server) = signed(&[&saved, &next]).await;
+    let list = yt.get_episodes_playlist(Some("SE")).await.unwrap();
+    assert_eq!(list.episodes[0].video_id.as_deref(), Some("v"));
+    assert_eq!(list.episodes[0].title.as_deref(), Some("Saved"));
+    assert_eq!(list.episodes[1].title.as_deref(), Some("Next"));
+    assert!(list.privacy().is_none());
+    assert_eq!(server.await.unwrap()[0].1["browseId"], "VLSE");
+    let empty = page(
+        json!({"contents":[{"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Saved"}]}}}]}),
+        json!({"musicPlaylistShelfRenderer":{"emptyState":{}}}),
+    );
+    let malformed = empty.replace("emptyState", "unexpected");
+    let unknown = empty.replace("\"emptyState\":{}", "\"contents\":[{\"unsupported\":{}}]");
+    let (yt, server) = signed(&[&empty, &malformed, &unknown]).await;
+    assert!(
+        yt.get_episodes_playlist(Some("SE"))
+            .await
+            .unwrap()
+            .episodes
+            .is_empty()
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.get_episodes_playlist(Some("SE")).await,
+            Err(Error::Format(_))
+        ));
+    }
+    assert_eq!(server.await.unwrap().len(), 3);
+}

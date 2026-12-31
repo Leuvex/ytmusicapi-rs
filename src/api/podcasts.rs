@@ -27,6 +27,20 @@ fn episodes(rows: &[Value]) -> Result<Vec<Value>> {
         .collect()
 }
 
+fn saved_rows(rows: &[Value]) -> Result<Vec<Value>> {
+    rows.iter()
+        .filter(|v| v.get("continuationItemRenderer").is_none())
+        .map(|row| {
+            let track = flat(row.get(ROW).ok_or(Error::Format("episode.row"))?)?;
+            Ok(json!({
+                "title":track.title, "videoId":track.video_id, "browseId":track.browse_id,
+                "videoType":track.video_type, "podcast":track.podcast, "date":track.date,
+                "thumbnails":track.thumbnails, "playlistId":track.playlist_id
+            }))
+        })
+        .collect()
+}
+
 impl YTMusic {
     /// Loads a podcast channel and its initial sections.
     pub async fn get_channel(&self, channel_id: &str) -> Result<Profile> {
@@ -86,12 +100,43 @@ impl YTMusic {
     }
 
     /// Loads all episodes from a playlist. `None` selects the signed-in user's new episodes feed,
-    /// which may be unavailable for some accounts.
+    /// which may be unavailable for some accounts. `Some("SE")` reads saved episodes.
+    /// When only a matching show link is present, the show page supplies the episodes.
     pub async fn get_episodes_playlist(&self, playlist_id: Option<&str>) -> Result<EpisodeList> {
         let id = self.readable_playlist(playlist_id.unwrap_or("RDPN"))?;
         let body = json!({"browseId":format!("VL{id}")});
         let data = self.post("browse", &body, None).await?;
         let page = super::playlists::playlist_contents(&data)?;
+        let secondary = &page["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]
+            ["contents"];
+        let playlist = list(secondary)
+            .iter()
+            .find_map(|s| s.get("musicPlaylistShelfRenderer"));
+        // A show opened through VL can have only playlist rows. Follow its own MPSP link.
+        if let Some(shelf) = playlist
+            && data.get("header").is_none()
+            && section_list(&data)?.get("contents").is_none()
+            && list(&shelf["contents"])
+                .iter()
+                .filter_map(|v| v.get(ROW))
+                .any(|row| {
+                    video_type(play(&row["overlay"])) == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+                        && browse_id(&column(row, 1)[0])
+                            .as_str()
+                            .and_then(|s| s.strip_prefix("MPSP"))
+                            == Some(id)
+                })
+        {
+            let show = self.get_podcast(id, None).await?;
+            return Ok(EpisodeList {
+                title: show.title,
+                author: show.author,
+                thumbnails: show.thumbnails,
+                description: show.description,
+                episodes: show.episodes,
+                ..Default::default()
+            });
+        }
         let edit = &data["header"]["musicEditablePlaylistDetailHeaderRenderer"];
         let header = if !edit.is_null() {
             &edit["header"]["musicDetailHeaderRenderer"]
@@ -115,9 +160,30 @@ impl YTMusic {
         out["description"] =
             text(&header["description"]["musicDescriptionShelfRenderer"]["description"]).into();
         out["year"] = header["subtitle"]["runs"][2]["text"].clone();
-        let shelf = &page["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]
-            ["contents"][0]["musicShelfRenderer"];
-        out["episodes"] = Value::Array(self.episode_pages(&body, shelf, None).await?);
+        if let Some(shelf) = playlist
+            && id == "SE"
+        {
+            // Saved episodes are rendered as playlist tracks, not multi-row show entries.
+            let rows = if shelf.get("contents").is_none() && shelf["emptyState"].is_object() {
+                &[][..]
+            } else {
+                contents(shelf)?
+            };
+            let mut items = saved_rows(rows)?;
+            let (kind, token) = Page::PlaylistShelf.with_inline_token(shelf, rows);
+            self.extend(kind, &body, token, &mut items, usize::MAX, saved_rows)
+                .await?;
+            out["episodes"] = Value::Array(items);
+            if edit.is_null() {
+                out["privacy"] = Value::Null;
+            }
+        } else {
+            let shelf = list(secondary)
+                .iter()
+                .find_map(|row| row.get("musicShelfRenderer"))
+                .ok_or(Error::Format("episode.shelf"))?;
+            out["episodes"] = Value::Array(self.episode_pages(&body, shelf, None).await?);
+        }
         parse(out, "episode.list")
     }
 
