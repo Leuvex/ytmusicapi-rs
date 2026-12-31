@@ -1,3 +1,7 @@
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
 [licenses]
 allow = [
     "Apache-2.0",
