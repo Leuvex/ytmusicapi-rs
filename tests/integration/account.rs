@@ -511,12 +511,14 @@ async fn personal_upload_details_and_deletion() {
     let more =
         json!({"continuationContents":{"musicShelfContinuation":{"contents":[song]}}}).to_string();
     let pair = sections(json!([{"musicShelfRenderer":{"contents":[song,song]}}])).to_string();
+    let empty = sections(json!([{"musicShelfRenderer":{"contents":[]}}])).to_string();
     let (yt, server) = signed(&[
         &pair,
         &first,
         &more,
         &first,
         "{}",
+        &empty,
         r#"{"status":"STATUS_SUCCEEDED"}"#,
         r#"{"error":"denied"}"#,
         r#"{"status":"STATUS_FAILED"}"#,
@@ -555,9 +557,9 @@ async fn personal_upload_details_and_deletion() {
         ));
     }
     let calls = server.await.unwrap();
-    assert_eq!(calls.len(), 8);
+    assert_eq!(calls.len(), 9);
     assert_eq!(calls[4].1["entityId"], "entity");
-    assert_eq!(calls[5].1["entityId"], "album");
+    assert_eq!(calls[6].1["entityId"], "album");
 }
 
 #[tokio::test]
@@ -1139,26 +1141,38 @@ async fn deletion_notification_requires_a_successful_read_back() {
         }}}}}}
     ]}});
     let present = sections(json!([{"musicShelfRenderer":{"contents":[song]}}])).to_string();
+    let mut nested: Value = serde_json::from_str(&empty).unwrap();
+    nested["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]
+        ["sectionListRenderer"]["continuations"] =
+        json!([{"nextContinuationData":{"continuation":"more"}}]);
+    let split = sections(
+        json!([{"musicShelfRenderer":{"contents":[]}},{"musicShelfRenderer":{"contents":[song]}}]),
+    )
+    .to_string();
     let (yt, server) = signed(&[
         &notice,
         &empty,
         &notice,
         &present,
         &notice,
+        &split,
+        &notice,
+        &nested.to_string(),
+        &notice,
         "{}",
         r#"{"actions":[{"hideEnclosingAction":{}}]}"#,
     ])
     .await;
     yt.delete_upload_entity("track").await.unwrap();
-    for _ in 0..3 {
+    for _ in 0..5 {
         assert!(matches!(
             yt.delete_upload_entity("track").await,
             Err(Error::UnknownOutcome)
         ));
     }
     let calls = server.await.unwrap();
-    assert_eq!(calls.len(), 7);
-    for i in [1, 3, 5] {
+    assert_eq!(calls.len(), 11);
+    for i in [1, 3, 5, 7, 9] {
         assert_eq!(
             calls[i].1["browseId"],
             "FEmusic_library_privately_owned_tracks"
@@ -1181,4 +1195,78 @@ async fn deletion_notification_requires_a_successful_read_back() {
         calls[3].1["browseId"],
         "FEmusic_library_privately_owned_releases"
     );
+}
+
+#[tokio::test]
+async fn upload_deadline_is_independent() {
+    use std::time::Duration;
+    assert!(matches!(
+        YTMusic::new().unwrap().with_upload_timeout(Duration::ZERO),
+        Err(Error::Invalid(_))
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.mp3");
+    std::fs::write(&path, [42; 64]).unwrap();
+    let (addr, server) = serve(
+        &["start", "slow:done", "start", "stall"],
+        "ru",
+        Some("SAPISIDHASH"),
+    )
+    .await;
+    let yt = YTMusic::builder()
+        .language("ru")
+        .region("RU")
+        .session(browser())
+        .http(http(addr))
+        .timeout(Duration::from_millis(500))
+        .build()
+        .unwrap();
+    assert!(matches!(
+        yt.upload_song(&path).await,
+        Ok(UploadResult::Succeeded)
+    ));
+    let yt = yt.with_upload_timeout(Duration::from_millis(100)).unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_millis(500), yt.upload_song(&path)).await,
+        Ok(Err(Error::UnknownOutcome))
+    ));
+    assert_eq!(server.await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn upload_deletion_checks_beyond_empty_pages() {
+    let first=sections(json!([{"gridRenderer":{"items":[],"continuations":[{"nextContinuationData":{"continuation":"one"}}]}}])).to_string();
+    let next = |token: &str| {
+        json!({"continuationContents":{"gridContinuation":{"items":[],"continuations":[{"nextContinuationData":{"continuation":token}}]}}}).to_string()
+    };
+    let tile = json!({"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"FEmusic_library_privately_owned_release_detailalbum"}}}});
+    let end = json!({"continuationContents":{"gridContinuation":{"items":[tile]}}}).to_string();
+    let (yt, server) = signed(&[
+        "{}",
+        &first,
+        &next("two"),
+        &end,
+        "{}",
+        &first,
+        &next(""),
+        "{}",
+        &first,
+        &next("one"),
+        "{}",
+        &first,
+        &next("two"),
+        &end,
+    ])
+    .await;
+    for _ in 0..3 {
+        assert!(matches!(
+            yt.delete_upload_entity("FEmusic_library_privately_owned_release_detailalbum")
+                .await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    yt.delete_upload_entity("FEmusic_library_privately_owned_release_detailother")
+        .await
+        .unwrap();
+    assert_eq!(server.await.unwrap().len(), 14);
 }

@@ -377,6 +377,7 @@ impl YTMusic {
                 .query(&[("upload_id", id.as_str()), ("upload_protocol", "resumable")])
                 .header("x-goog-upload-command", "upload, finalize")
                 .header("x-goog-upload-offset", "0")
+                .timeout(self.upload_timeout)
                 .body(image),
         )
         .await
@@ -441,6 +442,7 @@ impl YTMusic {
             .header("X-Goog-Upload-Offset", "0")
             .header("X-Goog-Upload-Protocol", "resumable")
             .header("Content-Length", size)
+            .timeout(self.upload_timeout)
             .body(body)
             .send()
             .await

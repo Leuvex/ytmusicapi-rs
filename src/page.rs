@@ -63,6 +63,22 @@ pub(crate) enum Page {
 pub(crate) fn next_token(page: &Value) -> Option<&str> {
     token_for(page, "nextContinuationData")
 }
+
+// A damaged continuation must not look like the end of a collection used for edits.
+pub(crate) fn checked_next_token(page: &Value) -> Result<Option<&str>> {
+    let Some(value) = page.get("continuations") else {
+        return Ok(None);
+    };
+    match value.as_array().map(Vec::as_slice) {
+        Some([]) => Ok(None),
+        Some([entry]) => entry["nextContinuationData"]["continuation"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(Some)
+            .ok_or(Error::Format("pagination.continuation")),
+        _ => Err(Error::Format("pagination.continuation")),
+    }
+}
 fn token_for<'a>(page: &'a Value, key: &str) -> Option<&'a str> {
     crate::content::list(&page["continuations"])
         .iter()
@@ -114,7 +130,7 @@ pub(crate) fn playlist_token(rows: &[Value]) -> Option<&str> {
                 .find(|v| v["request"] == "CONTINUATION_REQUEST_TYPE_BROWSE")?["token"]
                 .as_str()
         })
-        .filter(|token| !token.is_empty())
+        .filter(|token| !token.trim().is_empty())
 }
 
 struct Cursor {
@@ -178,6 +194,7 @@ impl Cursor {
                 .and_then(Value::as_array)
                 .ok_or(Error::Format("continuation.items"))?;
             let (kind, next) = if playlist {
+                checked_next_token(page)?;
                 Page::PlaylistShelf.with_inline_token(page, rows)
             } else if matches!(self.kind, Page::Grid | Page::Shelf) {
                 self.kind.with_inline_token(page, rows)
@@ -191,20 +208,8 @@ impl Cursor {
         if let Some(used) = self.token.take() {
             self.seen.insert(used);
         }
-        // Deleted, unavailable or filtered cards can fill a whole page.
-        if !items.is_empty()
-            || rows.iter().any(|row| {
-                [
-                    crate::content::TILE,
-                    crate::content::ROW,
-                    crate::content::EPISODE,
-                    "playlistPanelVideoRenderer",
-                    "playlistPanelVideoWrapperRenderer",
-                ]
-                .iter()
-                .any(|key| row.get(*key).is_some())
-            })
-        {
+        // Even an empty page can advance. A repeated playlist cursor is unsafe for edits.
+        if playlist || !items.is_empty() || next.as_ref().is_some_and(|t| !self.seen.contains(t)) {
             self.kind = kind;
             self.token = next;
         }

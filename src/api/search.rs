@@ -297,6 +297,7 @@ impl YTMusic {
             check_search_rows(rows, &[ROW], "search.items")?;
             rows.iter()
                 .filter_map(|r| r.get(ROW))
+                .filter(|v| channel_matches(kind, row_page_type(v)))
                 .map(|v| search_item(v, kind, category))
                 .collect::<Result<Vec<_>>>()
         };
@@ -305,7 +306,9 @@ impl YTMusic {
         for row in rows {
             let mut cards = Vec::new();
             let (shelf, items, category) = if let Some(card) = row.get("musicCardShelfRenderer") {
-                cards.push(self.top_result(card)?);
+                if channel_matches(kind, page_type(title(card)).or_else(|| page_type(card))) {
+                    cards.push(self.top_result(card)?);
+                }
                 let mut items = if card.get("contents").is_some() {
                     contents(card)?
                 } else {
@@ -337,7 +340,8 @@ impl YTMusic {
                     let kind = items
                         .iter()
                         .filter_map(|row| row.get(ROW))
-                        .find_map(|v| infer_kind(search_browse_id(v), search_tap(v)));
+                        .filter(|v| channel_matches(filter, row_page_type(v)))
+                        .find_map(row_kind);
                     let matches = match (kind, wanted) {
                         (Some("artist"), "profile") => true, // Both can have a UC browse ID.
                         (Some(actual), _) => actual == wanted,
@@ -432,7 +436,11 @@ impl YTMusic {
     fn top_result(&self, card: &Value) -> Result<Card> {
         let runs = &card["subtitle"]["runs"];
         let name = title(card);
-        let kind = match infer_kind(browse_id(name).as_str(), &card["onTap"]) {
+        let kind = match infer_kind(
+            browse_id(name).as_str(),
+            page_type(name).or_else(|| page_type(card)),
+            &card["onTap"],
+        ) {
             Some(kind) => kind,
             None => {
                 let label = runs[0]["text"]
@@ -544,7 +552,28 @@ fn search_tap(data: &Value) -> &Value {
     }
 }
 
-fn infer_kind(id: Option<&str>, tap: &Value) -> Option<&'static str> {
+fn row_page_type(row: &Value) -> Option<&str> {
+    page_type(row).or_else(|| page_type(&column(row, 0)[0]))
+}
+
+fn channel_matches(filter: Option<&str>, page: Option<&str>) -> bool {
+    !matches!(
+        (filter, page),
+        (Some("profile"), Some("MUSIC_PAGE_TYPE_ARTIST"))
+            | (Some("artist"), Some("MUSIC_PAGE_TYPE_USER_CHANNEL"))
+    )
+}
+
+fn row_kind(row: &Value) -> Option<&'static str> {
+    infer_kind(search_browse_id(row), row_page_type(row), search_tap(row))
+}
+
+fn infer_kind(id: Option<&str>, kind: Option<&str>, tap: &Value) -> Option<&'static str> {
+    match kind {
+        Some("MUSIC_PAGE_TYPE_USER_CHANNEL") => return Some("profile"),
+        Some("MUSIC_PAGE_TYPE_ARTIST") => return Some("artist"),
+        _ => {}
+    }
     if let Some(id) = id {
         return [
             ("VM", "playlist"),
@@ -589,7 +618,7 @@ fn search_item(v: &Value, filter: Option<&str>, category: Option<&str>) -> Resul
         }
     } else {
         filter
-            .or_else(|| infer_kind(browse_id.as_deref(), tap))
+            .or_else(|| row_kind(v))
             .or_else(|| browse_id.is_none().then_some("video"))
     };
     let runs = column(v, 1);

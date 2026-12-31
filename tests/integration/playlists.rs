@@ -1241,3 +1241,30 @@ async fn move_reports_destination_ids_even_when_removal_is_unconfirmed() {
         }
     }
 }
+
+#[tokio::test]
+async fn cover_uses_the_upload_deadline() {
+    let file = cover_file();
+    let (addr, server) = serve(
+        &[
+            "image-slot",
+            r#"slow:{"encryptedBlobId":"cover"}"#,
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+        ],
+        "ru",
+        Some("SAPISIDHASH"),
+    )
+    .await;
+    let yt = YTMusic::builder()
+        .language("ru")
+        .region("RU")
+        .session(browser())
+        .http(http(addr))
+        .timeout(std::time::Duration::from_millis(500))
+        .build()
+        .unwrap()
+        .with_upload_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    yt.set_playlist_thumbnail("PL1", file.path()).await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 3);
+}

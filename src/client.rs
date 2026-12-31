@@ -7,8 +7,8 @@
 
 use crate::{Error, Result, locale};
 use serde_json::{Value, json};
-use std::time::Duration;
-use tokio::sync::OnceCell;
+use std::{collections::HashMap, time::Duration};
+use tokio::sync::{Mutex, OnceCell};
 
 // Fixed desktop identity for the web request flow. This is a compatibility default.
 pub(crate) const USER_AGENT: &str =
@@ -63,7 +63,7 @@ impl<'a> ClientOptions<'a> {
         self
     }
 
-    /// Sets the timeout for each HTTP request.
+    /// Sets the ordinary request timeout. See [`YTMusic::with_upload_timeout`] for file transfers.
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -109,6 +109,8 @@ pub struct YTMusic {
     pub(crate) session: Option<crate::Session>,
     pub(crate) reads: crate::reads::Reads,
     pub(crate) request_timeout: Duration,
+    pub(crate) upload_timeout: Duration,
+    pub(crate) playlist_edits: Mutex<HashMap<String, HashMap<String, usize>>>,
     pub(crate) http: reqwest::Client,
     pub(crate) context: Value,
     pub(crate) labels: &'static locale::Labels,
@@ -116,6 +118,17 @@ pub struct YTMusic {
 }
 
 impl YTMusic {
+    /// Sets the deadline for sending audio or cover data and receiving the response.
+    /// Defaults to 30 minutes or the ordinary timeout, whichever is longer.
+    /// Slot creation, playlist edits and other requests keep their ordinary timeout.
+    pub fn with_upload_timeout(mut self, timeout: Duration) -> Result<Self> {
+        if timeout.is_zero() {
+            return Err(Error::Invalid("upload timeout"));
+        }
+        self.upload_timeout = timeout;
+        Ok(self)
+    }
+
     /// Starts a fluent configuration with the same defaults as [`Self::new`].
     ///
     /// ```
@@ -162,7 +175,9 @@ impl YTMusic {
         Ok(Self {
             http,
             request_timeout: options.timeout,
+            upload_timeout: options.timeout.max(Duration::from_secs(30 * 60)),
             reads: Default::default(),
+            playlist_edits: Default::default(),
             session: options.session,
             labels,
             site: OnceCell::new(),

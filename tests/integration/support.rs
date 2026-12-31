@@ -302,6 +302,16 @@ pub async fn serve(
             if response == "drop" {
                 continue;
             }
+            if response == "stall" {
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                continue;
+            }
+            let response = if let Some(body) = response.strip_prefix("slow:") {
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                body
+            } else {
+                response
+            };
             let status = match response {
                 "429" | "429-date" | "429-long" | "429-bad" => "429 Too Many Requests",
                 "400" => "400 Bad Request",

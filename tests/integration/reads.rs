@@ -153,3 +153,52 @@ async fn concurrent_rate_limits_do_not_multiply_attempts_or_poison_cache() {
     read().await.unwrap();
     assert_eq!(server.await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn concurrent_album_timeouts_are_shared() {
+    let expired = Error::Io(std::io::ErrorKind::TimedOut.into());
+    assert!(expired.hint().contains("timeout") && !expired.hint().contains("path"));
+    assert!(
+        Error::Io(std::io::ErrorKind::NotFound.into())
+            .hint()
+            .contains("path")
+    );
+    let valid = albums::album_page(track("A"));
+    let (addr, server) = serve(&["stall", "{}", &valid], "ru", None).await;
+    let yt = YTMusic::builder()
+        .language("ru")
+        .region("RU")
+        .http(http(addr))
+        .timeout(Duration::from_millis(500))
+        .build()
+        .unwrap();
+    let read = || yt.get_album("MPRE1");
+    let (a, b, c, d, e) = tokio::join!(read(), read(), read(), read(), read());
+    for result in [a, b, c, d, e] {
+        let err = result.unwrap_err();
+        assert!(err.hint().contains("timeout"));
+        assert!(match err {
+            Error::Io(e) => e.kind() == std::io::ErrorKind::TimedOut,
+            Error::Network(e) => e.is_timeout(),
+            _ => false,
+        });
+    }
+    assert_eq!(yt.read_stats().requests, 1);
+    let (a, b) = tokio::join!(read(), read());
+    assert!(matches!(a, Err(Error::Format(_))) && matches!(b, Err(Error::Format(_))));
+    assert_eq!(yt.read_stats().requests, 2);
+    read().await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn cancelled_album_leader_releases_waiters() {
+    let valid = albums::album_page(track("A"));
+    let (yt, server) = mock(&["stall", &valid]).await;
+    let first = tokio::time::timeout(Duration::from_millis(350), yt.get_album("MPRE1"));
+    let (leader, waiter) = tokio::join!(biased; first, yt.get_album("MPRE1"));
+    assert!(leader.is_err());
+    waiter.unwrap();
+    assert_eq!(yt.read_stats().shared, 1);
+    assert_eq!(server.await.unwrap().len(), 2);
+}

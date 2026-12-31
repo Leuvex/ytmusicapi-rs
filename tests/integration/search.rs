@@ -1142,3 +1142,52 @@ async fn suggestions_keep_order_across_sections_and_shelves() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn mixed_search_distinguishes_user_channels() {
+    let channel = |kind: &str| json!({"browseEndpoint":{"browseId":"UCtest","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":kind}}}});
+    let mut user = row("Profile");
+    user["musicResponsiveListItemRenderer"]["navigationEndpoint"] =
+        channel("MUSIC_PAGE_TYPE_USER_CHANNEL");
+    let mut artist = row("Artist");
+    artist["musicResponsiveListItemRenderer"]["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]
+        ["text"]["runs"][0]["navigationEndpoint"] = channel("MUSIC_PAGE_TYPE_ARTIST");
+    let top = json!({"musicCardShelfRenderer":{"title":{"runs":[{"text":"Profile","navigationEndpoint":channel("MUSIC_PAGE_TYPE_USER_CHANNEL")}]}}});
+    let page=json!({"contents":{"sectionListRenderer":{"contents":[top,{"musicShelfRenderer":{"contents":[user,artist]}}]}}}).to_string();
+    let mut other = row("Untyped");
+    other["musicResponsiveListItemRenderer"]["navigationEndpoint"] =
+        json!({"browseEndpoint":{"browseId":"UCother"}});
+    let untyped = json!({"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[other]}}]}}}).to_string();
+    let (yt, server) = mock(&[&page, &page, &page, &untyped, &untyped]).await;
+    let hits = yt.search("name", Default::default()).await.unwrap();
+    assert!(matches!(
+        hits.as_slice(),
+        [Card::Profile(_), Card::Profile(_), Card::Artist(_)]
+    ));
+    let search = |filter| {
+        yt.search(
+            "name",
+            SearchOptions {
+                filter,
+                ..Default::default()
+            },
+        )
+    };
+    assert!(matches!(
+        search(Some(Filter::Artists)).await.unwrap().as_slice(),
+        [Card::Artist(_)]
+    ));
+    assert!(matches!(
+        search(Some(Filter::Profiles)).await.unwrap().as_slice(),
+        [Card::Profile(_), Card::Profile(_)]
+    ));
+    assert!(matches!(
+        search(None).await.unwrap().as_slice(),
+        [Card::Artist(_)]
+    ));
+    assert!(matches!(
+        search(Some(Filter::Profiles)).await.unwrap().as_slice(),
+        [Card::Profile(_)]
+    ));
+    server.await.unwrap();
+}

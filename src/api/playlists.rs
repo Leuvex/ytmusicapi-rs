@@ -136,29 +136,33 @@ impl YTMusic {
         } else {
             TrackList::Regular
         };
-        result.playlist_id.get_or_insert_with(|| id.to_owned());
+        if strict && result.playlist_id.as_deref() != Some(id) {
+            return Err(Error::Format("playlist.incomplete"));
+        }
+        crate::page::checked_next_token(shelf)?;
         if !audio && let Some(token) = next_token(section) {
             self.extras(&mut result, &body, options, token).await?;
         }
-        let rows = if shelf.is_object() && shelf.get("contents").is_none() {
+        let rows = if shelf.is_object()
+            && shelf.get("contents").is_none()
+            && (!strict || result.track_count == Some(0))
+        {
             &[][..]
         } else {
             contents(shelf)?
         };
         let parse = move |rows: &[Value]| {
             let tracks = track_list(rows, mode)?;
-            if strict
-                && (rows
+            if strict {
+                let markers = rows
                     .iter()
-                    .filter(|r| r.get("continuationItemRenderer").is_none())
-                    .count()
-                    != tracks.len()
-                    || (rows
-                        .iter()
-                        .any(|r| r.get("continuationItemRenderer").is_some())
-                        && crate::page::playlist_token(rows).is_none()))
-            {
-                return Err(Error::Format("playlist.incomplete"));
+                    .filter(|r| r.get("continuationItemRenderer").is_some())
+                    .count();
+                if rows.len() - markers != tracks.len()
+                    || markers != usize::from(crate::page::playlist_token(rows).is_some())
+                {
+                    return Err(Error::Format("playlist.incomplete"));
+                }
             }
             Ok(tracks)
         };
@@ -177,7 +181,9 @@ impl YTMusic {
                 .items
                 .first()
                 .and_then(|r| r.album.as_ref()?.name.clone());
-            result.track_count = Some(tracks.items.len() as u64);
+            if !strict {
+                result.track_count = Some(tracks.items.len() as u64);
+            }
         }
         Ok((result, tracks))
     }

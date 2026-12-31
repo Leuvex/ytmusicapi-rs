@@ -157,29 +157,42 @@ impl YTMusic {
             Some(ChangeStatus::Failed | ChangeStatus::Rejected | ChangeStatus::Denied) => {
                 return Err(Error::Rejected);
             }
-            // This endpoint also acknowledges deletion with an empty payload.
-            None if metadata_only(&result) => {}
-            // A toast and a dismissed dialog do not tell us whether deletion succeeded.
-            None if deletion_notice(&result) => {
+            // Neither an empty acknowledgement nor a toast proves the item is gone.
+            None if metadata_only(&result) || deletion_notice(&result) => {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 // Normal listing skips placeholders. For verification every row must have an ID.
                 let keys = if entity == id {
-                    self.library(TRACKS, Collection::Uploads, None, None, false, |rows| {
-                        rows.iter()
-                            .map(|row| upload_id(&row[ROW]).map(str::to_owned))
-                            .collect()
-                    })
+                    self.library(
+                        TRACKS,
+                        Collection::VerifyUploadTracks,
+                        None,
+                        None,
+                        false,
+                        |rows| {
+                            rows.iter()
+                                .map(|row| upload_id(&row[ROW]).map(str::to_owned))
+                                .collect()
+                        },
+                    )
                     .await
                 } else {
-                    self.library(RELEASES, Collection::Albums, None, None, false, |rows| {
-                        rows.iter()
-                            .map(|row| {
-                                tile_browse_id(&row[TILE])
-                                    .map(str::to_owned)
-                                    .ok_or(Error::Format("artist.album.browseId"))
-                            })
-                            .collect()
-                    })
+                    self.library(
+                        RELEASES,
+                        Collection::VerifyUploadAlbums,
+                        None,
+                        None,
+                        false,
+                        |rows| {
+                            rows.iter()
+                                .map(|row| {
+                                    tile_browse_id(&row[TILE])
+                                        .filter(|id| !id.chars().any(char::is_whitespace))
+                                        .map(str::to_owned)
+                                        .ok_or(Error::Format("artist.album.browseId"))
+                                })
+                                .collect()
+                        },
+                    )
                     .await
                 };
                 if !keys.is_ok_and(|keys| keys.iter().all(|key| key != id && key != entity)) {
@@ -267,7 +280,7 @@ fn upload_id(v: &Value) -> Result<&str> {
         let dialog = &action["menuNavigationItemRenderer"]["navigationEndpoint"]["confirmDialogEndpoint"]
             ["content"]["confirmDialogRenderer"];
         dialog["confirmButton"]["buttonRenderer"]["command"]["musicDeletePrivatelyOwnedEntityCommand"]["entityId"].as_str()
-    }).filter(|id|!id.is_empty()).ok_or(Error::Format("upload.entityId"))
+    }).filter(|id|!id.is_empty() && !id.chars().any(char::is_whitespace)).ok_or(Error::Format("upload.entityId"))
 }
 
 fn uploaded_track(v: &Value) -> Result<Track> {

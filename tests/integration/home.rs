@@ -128,7 +128,7 @@ async fn home_pages_load_on_demand_and_retry_the_same_continuation() {
 }
 
 #[tokio::test]
-async fn manual_pages_stop_at_empty_results_and_reject_longer_cycles() {
+async fn manual_pages_follow_empty_results_and_reject_longer_cycles() {
     let page = |token: &str, rows: Value| {
         json!({"continuationContents":{"sectionListContinuation":{
             "contents":rows,"continuations":[{"nextContinuationData":{"continuation":token}}]
@@ -139,7 +139,8 @@ async fn manual_pages_stop_at_empty_results_and_reject_longer_cycles() {
     let rows = json!([{"musicCarouselShelfRenderer":{"contents":[]}}]);
     let second = page("second", rows.clone());
     let cycle = page("next+page/=", rows);
-    let (yt, server) = mock(&[FIRST, &empty, FIRST, &second, &cycle]).await;
+    let last = r#"{"continuationContents":{"sectionListContinuation":{"contents":[]}}}"#;
+    let (yt, server) = mock(&[FIRST, &empty, last, FIRST, &second, &cycle]).await;
     let mut feed = yt.get_home_page().await.unwrap();
     assert!(!feed.next_page().await.unwrap());
     assert!(!feed.has_next());
@@ -147,7 +148,7 @@ async fn manual_pages_stop_at_empty_results_and_reject_longer_cycles() {
     assert!(feed.next_page().await.unwrap());
     assert!(feed.next_page().await.unwrap());
     assert!(matches!(feed.next_page().await, Err(Error::PaginationLoop)));
-    assert_eq!(server.await.unwrap().len(), 5);
+    assert_eq!(server.await.unwrap().len(), 6);
 }
 
 fn home_with_filters(heading: &str, chips: Value, token: &str) -> Value {

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 impl YTMusic {
     /// Loads related sections using the `related` browse ID from a watch queue.
     pub async fn get_song_related(&self, id: &str) -> Result<Vec<Section>> {
-        check_id(id, "empty related ID")?;
+        check_id(id, "related ID")?;
         let response = self.browse(id).await?;
         mixed(contents(&response["contents"]["sectionListRenderer"])?)
     }
@@ -161,7 +161,7 @@ impl YTMusic {
     /// unavailable. Plain lyrics include the source when provided in the footer.
     /// Timed requests omit account credentials and the profile selector.
     pub async fn get_lyrics(&self, id: &str, timestamps: bool) -> Result<Option<Lyrics>> {
-        check_id(id, "empty lyrics ID")?;
+        check_id(id, "lyrics ID")?;
         let data = if timestamps {
             let mut context = self.context.clone();
             context["user"] = json!({});

@@ -133,7 +133,15 @@ async fn credits_and_related_sections() {
     ));
     assert!(matches!(
         yt.get_song_related("").await,
-        Err(Error::Invalid("empty related ID"))
+        Err(Error::Invalid("related ID"))
+    ));
+    assert!(matches!(
+        yt.get_song_related("bad id").await,
+        Err(Error::Invalid("related ID"))
+    ));
+    assert!(matches!(
+        yt.get_lyrics("bad id", false).await,
+        Err(Error::Invalid("lyrics ID"))
     ));
     let out = yt.get_song_credits("MPTCx").await.unwrap();
     assert_eq!(out.performed_by.unwrap().data, ["A", "B"]);

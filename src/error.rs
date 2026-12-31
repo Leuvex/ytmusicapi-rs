@@ -33,8 +33,8 @@ pub enum Error {
     #[error("write result unknown; check the remote state before retrying")]
     /// The client could not confirm a write. Check the remote state before retrying.
     UnknownOutcome,
-    #[error("local I/O failed: {0}")]
-    /// A local file operation failed.
+    #[error("I/O failed: {0}")]
+    /// File I/O, a read deadline, or a shared network request failed.
     Io(#[from] std::io::Error),
     #[error("invalid argument: {0}")]
     /// An argument failed validation. The message names the field or constraint.
@@ -77,6 +77,12 @@ impl Error {
             Self::ConfirmationRequired => "Review the confirmation in YouTube Music.",
             Self::UnknownOutcome => {
                 "Read the remote state before retrying. The change may already be applied."
+            }
+            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                "Check the timeout, network connection and concurrent read limit."
+            }
+            Self::Io(e) if e.kind() == std::io::ErrorKind::NotConnected => {
+                "Check the connection and HTTP client settings."
             }
             Self::Io(_) => "Check the local path and file permissions.",
             Self::Invalid(_) => "Correct the named argument before sending another request.",

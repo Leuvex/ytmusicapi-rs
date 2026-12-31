@@ -7,7 +7,7 @@
 
 use super::artists::artist_albums;
 use crate::{Album, Artist, Feedback, Playlist, PodcastSummary, Track, cards::parse};
-use crate::{Error, Result, YTMusic, content::*, page::next_token};
+use crate::{Error, Result, YTMusic, content::*, page::checked_next_token};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -30,6 +30,8 @@ pub(super) enum Collection {
     Podcasts,
     Songs,
     Uploads,
+    VerifyUploadTracks,
+    VerifyUploadAlbums,
 }
 use Collection::*;
 
@@ -212,7 +214,7 @@ impl YTMusic {
                 previous = next.is_none().then(|| rows.to_vec());
             }
             let (items, next) = best.ok_or(Error::Format("library page"))?;
-            if items.is_empty() && token.is_some() {
+            if items.is_empty() && token.is_some() && next == token && !kind.verifying() {
                 break;
             }
             results.extend(items);
@@ -247,19 +249,27 @@ impl YTMusic {
 }
 
 impl Collection {
+    fn verifying(self) -> bool {
+        matches!(self, VerifyUploadTracks | VerifyUploadAlbums)
+    }
+
     fn page(self, data: &Value, first: bool) -> Result<(&[Value], Option<&str>)> {
-        let grid = matches!(self, Playlists | Albums | Podcasts);
+        let grid = matches!(self, Playlists | Albums | Podcasts | VerifyUploadAlbums);
         let shelf = if first {
             let tabs = &data["contents"]["singleColumnBrowseResultsRenderer"]["tabs"];
             let all = tabs.as_array().ok_or(Error::Format("library.tabs"))?;
-            let rows = crate::page::tab_content(tabs, 0)["sectionListRenderer"]["contents"]
-                .as_array()
-                .or_else(|| {
-                    all.iter().find_map(|tab| {
-                        tab["tabRenderer"]["content"]["sectionListRenderer"]["contents"].as_array()
-                    })
-                })
-                .ok_or(Error::Format("library.sections"))?;
+            let section = &crate::page::tab_content(tabs, 0)["sectionListRenderer"];
+            // An unrelated tab or another section could hide the item being verified.
+            if self.verifying() && checked_next_token(section)?.is_some() {
+                return Err(Error::Format("library.sections"));
+            }
+            let mut rows = section["contents"].as_array();
+            if rows.is_none() && !self.verifying() {
+                rows = all.iter().find_map(|tab| {
+                    tab["tabRenderer"]["content"]["sectionListRenderer"]["contents"].as_array()
+                });
+            }
+            let rows = rows.ok_or(Error::Format("library.sections"))?;
             let key = if grid {
                 "gridRenderer"
             } else {
@@ -272,9 +282,15 @@ impl Collection {
                     Some(group) => crate::page::contents(group)?,
                     None => std::slice::from_ref(row),
                 };
-                shelf = group.iter().find_map(|entry| entry.get(key));
-                if shelf.is_some() {
-                    break;
+                let mut candidates = group.iter().filter_map(|entry| entry.get(key));
+                if let Some(candidate) = candidates.next() {
+                    if self.verifying() && (shelf.is_some() || candidates.next().is_some()) {
+                        return Err(Error::Format("library.shelf"));
+                    }
+                    shelf = Some(candidate);
+                    if !self.verifying() {
+                        break;
+                    }
                 }
                 unknown |= group.iter().any(|entry| {
                     entry.get("messageRenderer").is_none()
@@ -283,7 +299,7 @@ impl Collection {
             }
             match shelf {
                 Some(shelf) => shelf,
-                None if unknown => return Err(Error::Format("library.shelf")),
+                None if unknown || self.verifying() => return Err(Error::Format("library.shelf")),
                 None => return Ok((&[], None)),
             }
         } else {
@@ -304,7 +320,7 @@ impl Collection {
                     tile_playlist_id(&head[TILE]).is_none() && tile_browse_id(&head[TILE]).is_none()
                 }
                 Podcasts => tile_browse_id(&head[TILE]).is_none(),
-                Songs | Uploads => {
+                Songs | Uploads | VerifyUploadTracks => {
                     head[ROW]["thumbnail"]["musicIconBadgeRenderer"]["icon"]["iconType"]
                         == "MUSIC_SHUFFLE"
                 }
@@ -314,7 +330,7 @@ impl Collection {
                 rows = tail;
             }
         }
-        Ok((rows, next_token(shelf)))
+        Ok((rows, checked_next_token(shelf)?))
     }
 }
 

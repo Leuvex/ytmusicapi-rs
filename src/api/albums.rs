@@ -24,6 +24,9 @@ impl YTMusic {
 
     /// Loads the release page and its tracks. Pass the `MPRE` browse ID from search or
     /// [`Self::get_album_browse_id`].
+    /// Concurrent callers share a single request. On failure the initiating caller gets the
+    /// original error; waiters receive [`Error::Io`] for transport errors (including timeouts)
+    /// or [`Error::Format`] for malformed JSON. Failures are never retained for later calls.
     pub async fn get_album(&self, id: &str) -> Result<Album> {
         if !id.starts_with("MPRE") || id == "MPRE" {
             return Err(Error::Invalid("album ID must start with MPRE"));

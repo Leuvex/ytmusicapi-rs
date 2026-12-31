@@ -39,7 +39,29 @@ pub struct ReadStats {
     pub retry_after_seconds: Option<u64>,
 }
 
-type Slot = Arc<OnceCell<(Instant, std::result::Result<Album, u16>)>>;
+type Slot = Arc<OnceCell<(Instant, Result<Album>)>>;
+
+// The initiating caller keeps the original non-Clone transport or decoder error.
+fn shared_error(error: &Error) -> Error {
+    use std::io::ErrorKind;
+    match error {
+        Error::Network(e) if e.is_timeout() => Error::Io(ErrorKind::TimedOut.into()),
+        Error::Network(_) => Error::Io(ErrorKind::NotConnected.into()),
+        Error::Io(e) => Error::Io(e.kind().into()),
+        Error::Json(_) => Error::Format("album JSON"),
+        Error::Http(code) => Error::Http(*code),
+        Error::Format(field) => Error::Format(field),
+        Error::Invalid(field) => Error::Invalid(field),
+        Error::OAuth(reason) => Error::OAuth(reason),
+        Error::AuthenticationRequired => Error::AuthenticationRequired,
+        Error::SessionExpired => Error::SessionExpired,
+        Error::Rejected => Error::Rejected,
+        Error::PlaylistUnavailable => Error::PlaylistUnavailable,
+        Error::ConfirmationRequired => Error::ConfirmationRequired,
+        Error::UnknownOutcome => Error::UnknownOutcome,
+        Error::PaginationLoop => Error::PaginationLoop,
+    }
+}
 #[derive(Default)]
 pub(crate) struct Reads {
     policy: ReadPolicy,
@@ -107,24 +129,28 @@ impl YTMusic {
                 cell
             }
         };
+        let mut original = None;
         let result = slot
-            .get_or_try_init(|| async {
-                let value = match fetch.await {
-                    Ok(album) => Ok(album),
-                    // Concurrent readers must not multiply a rate limit or a server error.
-                    Err(Error::Http(code)) => Err(code),
-                    Err(e) => return Err(e),
-                };
-                Ok((Instant::now(), value))
+            .get_or_init(|| async {
+                let value = fetch.await.map_err(|error| {
+                    let shared = shared_error(&error);
+                    original = Some(error);
+                    shared
+                });
+                (Instant::now(), value)
             })
-            .await?;
+            .await;
         if ttl.is_zero() || result.1.is_err() {
             let mut slots = self.reads.albums.lock().unwrap();
             if slots.get(id).is_some_and(|other| Arc::ptr_eq(other, &slot)) {
                 slots.remove(id);
             }
         }
-        result.1.clone().map_err(Error::Http)
+        result
+            .1
+            .as_ref()
+            .cloned()
+            .map_err(|e| original.unwrap_or_else(|| shared_error(e)))
     }
 
     pub(crate) async fn read_json(

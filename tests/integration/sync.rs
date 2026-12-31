@@ -8,7 +8,7 @@ fn page(id: &str, values: &[(&str, &str)]) -> String {
         item["menu"]=json!({"menuRenderer":{"items":[{"menuServiceItemRenderer":{"serviceEndpoint":{"playlistEditEndpoint":{"actions":[{"setVideoId":e,"removedVideoId":v}]}}}}]}});
         row
     }).collect::<Vec<_>>();
-    let header = json!({"musicEditablePlaylistDetailHeaderRenderer":{"playlistId":id,"header":{"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"List"}]}}}}});
+    let header = json!({"musicEditablePlaylistDetailHeaderRenderer":{"playlistId":id,"header":{"musicResponsiveHeaderRenderer":{"secondSubtitle":{"runs":[{"text":format!("{} songs",values.len())}]},"title":{"runs":[{"text":"List"}]}}}}});
     json!({"contents":{"twoColumnBrowseResultsRenderer":{
         "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[header]}}}}],
         "secondaryContents":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":rows}}]}}
@@ -55,7 +55,7 @@ async fn adds_seventy_of_one_hundred_and_skips_existing_ids() {
         .collect::<Vec<_>>();
     let first = page("PL1", &pairs[..30]);
     let last = page("PL1", &pairs);
-    let (yt, server) = signed(&[&first, OK, &last, &last]).await;
+    let (yt, server) = signed(&[&first, &first, OK, &last, &last]).await;
     let mut requested = ids.iter().map(String::as_str).collect::<Vec<_>>();
     requested.push("v99");
     assert_eq!(
@@ -71,36 +71,34 @@ async fn adds_seventy_of_one_hundred_and_skips_existing_ids() {
             .is_empty()
     );
     let req = server.await.unwrap();
-    assert_eq!(req[1].1["actions"].as_array().unwrap().len(), 70);
-    assert_eq!(req[1].1["actions"][0]["addedVideoId"], "v30");
+    assert_eq!(req[2].1["actions"].as_array().unwrap().len(), 70);
+    assert_eq!(req[2].1["actions"][0]["addedVideoId"], "v30");
 }
 #[tokio::test]
 async fn missing_items_stop_on_unknown_rejected_or_partial_write() {
     let first = page("PL1", &[("a", "1")]);
     let (yt, server) = signed(&[
         &first,
-        "500",
         &first,
         r#"{"status":"STATUS_FAILED"}"#,
         &first,
-        OK,
         &first,
+        "500",
         &first,
         &first,
     ])
     .await;
     let add = || yt.add_missing_playlist_items("PL1", &["b"]);
-    assert!(matches!(add().await, Err(Error::UnknownOutcome)));
     assert!(matches!(add().await, Err(Error::Rejected)));
     assert!(matches!(add().await, Err(Error::UnknownOutcome)));
+    assert!(matches!(add().await, Err(Error::UnknownOutcome)));
     let calls = server.await.unwrap();
-    assert_eq!(calls.len(), 9);
     assert_eq!(
         calls
             .iter()
             .filter(|(path, _)| path.contains("edit_playlist"))
             .count(),
-        3
+        2
     );
 }
 #[tokio::test]
@@ -128,7 +126,10 @@ async fn manual_order_and_duplicate_removal_use_exact_occurrences() {
     let first = page("PL1", &[("a", "1"), ("a", "2"), ("b", "3")]);
     let last = page("PL1", &[("a", "1"), ("b", "3")]);
     let reversed = page("PL1", &[("b", "3"), ("a", "1")]);
-    let (yt, server) = signed(&[&first, &first, OK, &last, &last, OK, &reversed]).await;
+    let (yt, server) = signed(&[
+        &first, &first, &first, OK, &last, &last, &last, OK, &reversed,
+    ])
+    .await;
     assert!(
         yt.remove_playlist_duplicates("PL1", &[entry("a", "1")])
             .await
@@ -141,8 +142,8 @@ async fn manual_order_and_duplicate_removal_use_exact_occurrences() {
         .await
         .unwrap();
     let calls = server.await.unwrap();
-    assert_eq!(calls[2].1["actions"][0]["setVideoId"], "2");
-    assert_eq!(calls[5].1["actions"][0]["movedSetVideoIdSuccessor"], "1");
+    assert_eq!(calls[3].1["actions"][0]["setVideoId"], "2");
+    assert_eq!(calls[7].1["actions"][0]["movedSetVideoIdSuccessor"], "1");
 }
 #[tokio::test]
 async fn copy_is_private_and_merge_preserves_repeats() {
@@ -166,8 +167,8 @@ async fn sync_requires_new_preview_between_stages() {
     let ordered = page("PL2", &[("b", "5"), ("a", "3")]);
     let (yt, server) = signed(&[
         &source, &before, &source, &before, &before, OK, &added, &source, &added, &source, &added,
-        OK, &removed, &source, &removed, &source, &removed, OK, &ordered, &source, &ordered,
-        &source, &ordered,
+        &added, OK, &removed, &source, &removed, &source, &removed, &removed, OK, &ordered,
+        &source, &ordered, &source, &ordered,
     ])
     .await;
     for done in [false, false, true, true] {
@@ -214,7 +215,10 @@ async fn delayed_order_and_conflicting_edits_never_replay_a_move() {
     let before = page("PL1", &[("a", "1"), ("b", "2")]);
     let after = page("PL1", &[("b", "2"), ("a", "1")]);
     let conflict = page("PL1", &[("b", "2"), ("a", "3")]);
-    let (yt, server) = signed(&[&before, OK, &before, &after, &before, OK, &conflict]).await;
+    let (yt, server) = signed(&[
+        &before, &before, OK, &before, &after, &before, &before, OK, &conflict,
+    ])
+    .await;
     let order = [entry("b", "2"), entry("a", "1")];
     yt.reorder_playlist_items("PL1", &order).await.unwrap();
     assert!(matches!(
@@ -227,5 +231,190 @@ async fn delayed_order_and_conflicting_edits_never_replay_a_move() {
         .enumerate()
         .filter_map(|(i, (path, _))| path.contains("edit_playlist").then_some(i))
         .collect::<Vec<_>>();
-    assert_eq!(writes, [1, 5]);
+    assert_eq!(writes, [2, 7]);
+}
+
+const SHELF: &str = "/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents/0/musicPlaylistShelfRenderer";
+const HEADER: &str = "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicEditablePlaylistDetailHeaderRenderer";
+
+#[tokio::test]
+async fn incomplete_sources_and_unconfirmed_targets_never_authorize_removal() {
+    let from = page("PL1", &[("a", "1")]);
+    let target = page("PL2", &[("a", "2"), ("b", "3")]);
+    let mut source: Value = serde_json::from_str(&from).unwrap();
+    source.pointer_mut(HEADER).unwrap()["header"]["musicResponsiveHeaderRenderer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("secondSubtitle");
+    let uncounted = source.to_string();
+    source.pointer_mut(SHELF).unwrap()["continuations"] =
+        json!([{"nextContinuationData":{"continuation":""}}]);
+    let mut wrong: Value = serde_json::from_str(&target).unwrap();
+    wrong
+        .pointer_mut(HEADER)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("playlistId");
+    let missing = wrong.to_string();
+    let (yt, server) = signed(&[
+        &source.to_string(),
+        &uncounted,
+        &target,
+        &from,
+        &missing,
+        &missing,
+    ])
+    .await;
+    for _ in 0..3 {
+        assert!(matches!(
+            yt.plan_playlist_sync("PL1", "PL2").await,
+            Err(Error::Format(_))
+        ));
+    }
+    assert!(
+        yt.get_playlist("PL2", Default::default())
+            .await
+            .unwrap()
+            .playlist_id
+            .is_none()
+    );
+    assert!(
+        server
+            .await
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path.contains("browse") && !path.contains("edit_playlist"))
+    );
+}
+
+#[tokio::test]
+async fn empty_middle_page_and_broken_followup_do_not_truncate_sync() {
+    let target = page("PL2", &[("a", "2"), ("b", "3")]);
+    let mut source: Value = serde_json::from_str(&page("PL1", &[("a", "1"), ("b", "4")])).unwrap();
+    let shelf = source.pointer_mut(SHELF).unwrap();
+    let last = shelf["contents"].as_array_mut().unwrap().pop().unwrap();
+    shelf["continuations"] = json!([{"nextContinuationData":{"continuation":"one"}}]);
+    let first = source.to_string();
+    let next = |value: Value| {
+        json!({"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[],"continuations":value}}}).to_string()
+    };
+    let mid = next(json!([{"nextContinuationData":{"continuation":"two"}}]));
+    let end =
+        json!({"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[last]}}})
+            .to_string();
+    let bad = next(json!([{"unknownContinuation":{}}]));
+    let cycle = next(json!([{"nextContinuationData":{"continuation":"one"}}]));
+    let (yt, server) = signed(&[&first, &mid, &end, &target, &first, &bad, &first, &cycle]).await;
+    let plan = yt.plan_playlist_sync("PL1", "PL2").await.unwrap();
+    assert!(plan.changes.remove.is_empty() && plan.changes.add.is_empty());
+    assert!(matches!(
+        yt.plan_playlist_sync("PL1", "PL2").await,
+        Err(Error::Format(_))
+    ));
+    assert!(matches!(
+        yt.plan_playlist_sync("PL1", "PL2").await,
+        Err(Error::PaginationLoop)
+    ));
+    assert_eq!(server.await.unwrap().len(), 8);
+}
+
+#[tokio::test]
+async fn stale_add_is_blocked_until_the_new_occurrence_is_observed() {
+    let before = page("PL1", &[("a", "1")]);
+    let after = page("PL1", &[("a", "1"), ("b", "2")]);
+    let complete = page("PL1", &[("a", "1"), ("b", "2"), ("c", "3")]);
+    let (yt, server) = signed(&[
+        &before, &before, OK, &before, &before, &before, &before, &before, &after, &after, OK,
+        &complete,
+    ])
+    .await;
+    for id in ["VLPL1", "PL1"] {
+        assert!(matches!(
+            yt.add_missing_playlist_items(id, &["b"]).await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    assert_eq!(
+        yt.add_missing_playlist_items("PL1", &["b", "c"])
+            .await
+            .unwrap(),
+        ["c"]
+    );
+    let requests = server.await.unwrap();
+    let added = requests
+        .iter()
+        .filter(|(p, _)| p.contains("edit_playlist"))
+        .map(|(_, b)| b["actions"][0]["addedVideoId"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(added, ["b", "c"]);
+}
+
+#[tokio::test]
+async fn another_edit_between_snapshot_and_write_is_rejected() {
+    let before = page("PL1", &[("a", "1"), ("a", "2")]);
+    let other = page("PL1", &[("a", "1"), ("a", "3")]);
+    let (yt, server) = signed(&[&before, &other, &before, &other]).await;
+    assert!(matches!(
+        yt.remove_playlist_duplicates("PL1", &[entry("a", "2")])
+            .await,
+        Err(Error::Invalid("stale playlist target"))
+    ));
+    assert!(matches!(
+        yt.add_missing_playlist_items("PL1", &["b"]).await,
+        Err(Error::Invalid("stale playlist target"))
+    ));
+    assert!(
+        server
+            .await
+            .unwrap()
+            .iter()
+            .all(|(p, _)| !p.contains("edit_playlist"))
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_additions_cannot_both_use_the_same_snapshot() {
+    let before = page("PL1", &[("a", "1")]);
+    let after = page("PL1", &[("a", "1"), ("b", "2")]);
+    let (yt, server) = signed(&[&before, &before, &before, OK, &after, &after]).await;
+    let add = || yt.add_missing_playlist_items("PL1", &["b"]);
+    let (a, b) = tokio::join!(add(), add());
+    let results = [a, b];
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .any(|r| matches!(r, Err(Error::Invalid("stale playlist target"))))
+    );
+    assert_eq!(
+        server
+            .await
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p.contains("edit_playlist"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn cancelled_add_cannot_be_replayed() {
+    let before = page("PL1", &[("a", "1")]);
+    let (yt, server) = signed(&[&before, &before, "stall", &before, &before]).await;
+    let add = || yt.add_missing_playlist_items("PL1", &["b"]);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(350), add())
+            .await
+            .is_err()
+    );
+    assert!(matches!(add().await, Err(Error::UnknownOutcome)));
+    let calls = server.await.unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(path, _)| path.contains("edit_playlist"))
+            .count(),
+        1
+    );
 }
