@@ -1268,3 +1268,75 @@ async fn cover_uses_the_upload_deadline() {
     yt.set_playlist_thumbnail("PL1", file.path()).await.unwrap();
     assert_eq!(server.await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn playlist_report_preserves_tracks_after_failed_optional_reads() {
+    let header = json!({"musicEditablePlaylistDetailHeaderRenderer":{"playlistId":"PL1",
+        "header":{"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Mix"}]}}}}});
+    let page = |items: Value| {
+        json!({"contents":{"twoColumnBrowseResultsRenderer":{
+        "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[header]}}}}],
+        "secondaryContents":{"sectionListRenderer":{"continuations":[{"nextContinuationData":{"continuation":"extras"}}],
+          "contents":[{"musicPlaylistShelfRenderer":{"contents":items}}]}}
+    }}}).to_string()
+    };
+    let broken = page(json!([track("First"),{"musicResponsiveListItemRenderer":{}},track("Last")]));
+    let clean = page(json!([track("Only")]));
+    let mut missing: Value = serde_json::from_str(&clean).unwrap();
+    *missing.pointer_mut("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents/0/musicPlaylistShelfRenderer").unwrap() = json!({});
+    let missing = missing.to_string();
+    let malformed = page(json!([{"continuationItemRenderer":{}}]));
+    let unknown = page(json!([{"unsupported":{}}]));
+    let empty = r#"{"continuationContents":{"sectionListContinuation":{"contents":[]}}}"#;
+    let (yt, server) = signed(&[
+        &broken, &broken, "500", &clean, empty, &clean, "{}", &clean, "{}", "500", &missing,
+        &malformed, &unknown,
+    ])
+    .await;
+    let options = PlaylistOptions {
+        related: true,
+        suggestions_limit: 1,
+        ..Default::default()
+    };
+    assert!(matches!(
+        yt.get_playlist("PL1", Default::default()).await,
+        Err(Error::Format(_))
+    ));
+    let report = yt.get_playlist_with_report("PL1", options).await.unwrap();
+    assert_eq!(report.skipped, 1);
+    assert_eq!(report.value.tracks.len(), 2);
+    assert!(matches!(report.extras_error, Some(Error::Http(500))));
+    let report = yt.get_playlist_with_report("PL1", options).await.unwrap();
+    assert_eq!(report.skipped, 0);
+    assert!(report.extras_error.is_none() && report.value.related.is_empty());
+    let report = yt.get_playlist_with_report("PL1", options).await.unwrap();
+    assert!(matches!(report.extras_error, Some(Error::Format(_))));
+    assert_eq!(report.value.tracks.len(), 1);
+    assert!(matches!(
+        yt.get_playlist("PL1", options).await,
+        Err(Error::Format(_))
+    ));
+    assert!(matches!(
+        yt.get_playlist_with_report("PL1", options).await,
+        Err(Error::Http(500))
+    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.get_playlist_with_report("PL1", Default::default()).await,
+            Err(Error::Format(_))
+        ));
+    }
+    let partial = yt
+        .get_playlist_with_report("PL1", Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            partial.value.tracks.len(),
+            partial.skipped,
+            partial.first_issue
+        ),
+        (0, 1, Some("unavailable row"))
+    );
+    assert_eq!(server.await.unwrap().len(), 13);
+}

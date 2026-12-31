@@ -6,6 +6,7 @@
 // `setVideoId` to distinguish repeated occurrences of the same video.
 
 mod sync;
+use super::{ReadReport, Reading};
 use crate::{
     Change, ChangeStatus, Playlist, PlaylistChoice, PlaylistEdit, PlaylistEntry, Track,
     cards::parse,
@@ -13,7 +14,7 @@ use crate::{
 use crate::{
     Error, Pager, Result, YTMusic,
     content::*,
-    page::{Page, contents, next_token},
+    page::{Page, contents},
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
@@ -86,7 +87,28 @@ impl YTMusic {
     /// Loads a playlist in order, including repeated tracks. The first page does not count against
     /// `limit`. Keep each occurrence's `set_video_id` to edit it later.
     pub async fn get_playlist(&self, id: &str, options: PlaylistOptions) -> Result<Playlist> {
-        let (mut header, tracks) = self.playlist_pages(id, options, false).await?;
+        self.read_playlist(id, options, Reading::Normal).await
+    }
+
+    /// Displays usable tracks and reports discarded rows and optional recommendation errors.
+    /// A failed main page is still an error. Never use this view to authorize edits.
+    pub async fn get_playlist_with_report(
+        &self,
+        id: &str,
+        options: PlaylistOptions,
+    ) -> Result<ReadReport<Playlist>> {
+        let mode = Reading::report();
+        let data = self.read_playlist(id, options, mode.clone()).await?;
+        Ok(mode.finish(data))
+    }
+
+    async fn read_playlist(
+        &self,
+        id: &str,
+        options: PlaylistOptions,
+        reading: Reading,
+    ) -> Result<Playlist> {
+        let (mut header, tracks) = self.playlist_pages(id, options, reading).await?;
         header.duration_seconds = Some(total_duration(&tracks.items));
         header.tracks = tracks.items;
         Ok(header)
@@ -99,7 +121,7 @@ impl YTMusic {
             limit: Some(0),
             ..Default::default()
         };
-        let (_, tracks) = self.playlist_pages(id, options, false).await?;
+        let (_, tracks) = self.playlist_pages(id, options, Reading::Normal).await?;
         Ok(tracks)
     }
 
@@ -107,8 +129,9 @@ impl YTMusic {
         &self,
         id: &str,
         options: PlaylistOptions,
-        strict: bool,
+        reading: Reading,
     ) -> Result<(Playlist, Pager<'_, Track>)> {
+        let strict = matches!(reading, Reading::Snapshot);
         let id = self.readable_playlist(id)?;
         let body = json!({"browseId":format!("VL{id}")});
         let response = self.browse_page(&body, crate::decode::Read::Tracks).await?;
@@ -140,25 +163,32 @@ impl YTMusic {
             return Err(Error::Format("playlist.incomplete"));
         }
         crate::page::checked_next_token(shelf)?;
-        if !audio && let Some(token) = next_token(section) {
-            self.extras(&mut result, &body, options, token).await?;
+        if !audio && (options.related || options.suggestions_limit > 0) {
+            let extras = match crate::page::checked_next_token(section) {
+                Ok(Some(token)) => self.extras(&mut result, &body, options, token).await,
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(error) = extras {
+                reading.extras_failed(error)?;
+            }
         }
         let rows = if shelf.is_object()
             && shelf.get("contents").is_none()
-            && (!strict || result.track_count == Some(0))
+            && (matches!(reading, Reading::Normal) || result.track_count == Some(0))
         {
             &[][..]
         } else {
             contents(shelf)?
         };
         let parse = move |rows: &[Value]| {
-            let tracks = track_list(rows, mode)?;
-            if strict {
+            let tracks = reading.rows(rows, |rows| track_list(rows, mode))?;
+            if !matches!(reading, Reading::Normal) {
                 let markers = rows
                     .iter()
                     .filter(|r| r.get("continuationItemRenderer").is_some())
                     .count();
-                if rows.len() - markers != tracks.len()
+                if (strict && rows.len() - markers != tracks.len())
                     || markers != usize::from(crate::page::playlist_token(rows).is_some())
                 {
                     return Err(Error::Format("playlist.incomplete"));
@@ -219,7 +249,11 @@ impl YTMusic {
                 )
                 .await?;
             }
-            related = next_token(section);
+            related = if options.related {
+                crate::page::checked_next_token(section)?
+            } else {
+                None
+            };
         }
         if options.related
             && let Some(t) = related

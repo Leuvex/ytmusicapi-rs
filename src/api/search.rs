@@ -5,6 +5,7 @@
 // `search` encodes the scope and filters, then parses the matching results tab.
 // History suggestions include the feedback token needed to remove them.
 
+use super::{ReadReport, Reading};
 use crate::{
     Album, Artist, Card, EpisodeSummary, Feedback, Playlist, PodcastSummary, SearchCorrection,
     SearchResults, Suggestion, TextRun, Track, VideoType,
@@ -141,20 +142,23 @@ impl SearchOptions {
     }
 }
 
+fn search_notice(row: &Value) -> bool {
+    [
+        "messageRenderer",
+        "didYouMeanRenderer",
+        "showingResultsForRenderer",
+        "continuationItemRenderer",
+    ]
+    .iter()
+    .any(|key| row.get(*key).is_some())
+}
+
 fn check_search_rows(rows: &[Value], renderers: &[&str], field: &'static str) -> Result<()> {
     // Keep optional notices, but never turn an entirely unknown page into zero hits.
     if !rows.is_empty()
-        && !rows.iter().any(|row| {
-            renderers
-                .iter()
-                .chain(&[
-                    "messageRenderer",
-                    "didYouMeanRenderer",
-                    "showingResultsForRenderer",
-                    "continuationItemRenderer",
-                ])
-                .any(|key| row.get(*key).is_some())
-        })
+        && !rows
+            .iter()
+            .any(|row| search_notice(row) || renderers.iter().any(|key| row.get(*key).is_some()))
     {
         return Err(Error::Format(field));
     }
@@ -201,7 +205,23 @@ impl YTMusic {
     /// for albums and artists. Filtered searches and uploads can follow continuations up to
     /// `limit`. Personal searches require a session.
     pub async fn search(&self, query: &str, options: SearchOptions) -> Result<Vec<Card>> {
-        Ok(self.search_results(query, options, None).await?.items)
+        Ok(self
+            .search_results(query, options, None, Reading::Normal)
+            .await?
+            .items)
+    }
+
+    /// Displays usable hits and reports malformed cards across all requested pages.
+    pub async fn search_with_report(
+        &self,
+        query: &str,
+        options: SearchOptions,
+    ) -> Result<ReadReport<Vec<Card>>> {
+        let mode = Reading::report();
+        let page = self
+            .search_results(query, options, None, mode.clone())
+            .await?;
+        Ok(mode.finish(page.items))
     }
 
     /// Returns results and any proposed or applied spelling correction in one request sequence.
@@ -213,7 +233,7 @@ impl YTMusic {
     ) -> Result<SearchResults> {
         let mut correction = None;
         let results = self
-            .search_results(query, options, Some(&mut correction))
+            .search_results(query, options, Some(&mut correction), Reading::Normal)
             .await?;
         Ok(SearchResults {
             query: query.to_owned(),
@@ -236,6 +256,7 @@ impl YTMusic {
                 ..options
             },
             None,
+            Reading::Normal,
         )
         .await
     }
@@ -245,6 +266,7 @@ impl YTMusic {
         query: &str,
         options: SearchOptions,
         correction: Option<&mut Option<SearchCorrection>>,
+        mode: Reading,
     ) -> Result<Pager<'_, Card>> {
         if query.trim().is_empty() {
             return Err(Error::Invalid("search query"));
@@ -293,13 +315,19 @@ impl YTMusic {
             .filter(|row| row.get("musicShelfRenderer").is_some())
             .nth(1)
             .is_none();
-        let parse = move |rows: &[Value], category: Option<&str>| {
+        let parse = move |rows: &[Value], category: Option<&str>, mode: &Reading| {
             check_search_rows(rows, &[ROW], "search.items")?;
-            rows.iter()
-                .filter_map(|r| r.get(ROW))
-                .filter(|v| channel_matches(kind, row_page_type(v)))
-                .map(|v| search_item(v, kind, category))
-                .collect::<Result<Vec<_>>>()
+            let mut hits = Vec::new();
+            for row in rows {
+                if let Some(v) = row.get(ROW) {
+                    if channel_matches(kind, row_page_type(v)) {
+                        hits.extend(mode.row(search_item(v, kind, category))?);
+                    }
+                } else if !search_notice(row) {
+                    mode.skip("search.row");
+                }
+            }
+            Ok::<_, Error>(hits)
         };
         let mut shelves = Vec::new();
         let mut remaining = 0;
@@ -307,7 +335,7 @@ impl YTMusic {
             let mut cards = Vec::new();
             let (shelf, items, category) = if let Some(card) = row.get("musicCardShelfRenderer") {
                 if channel_matches(kind, page_type(title(card)).or_else(|| page_type(card))) {
-                    cards.push(self.top_result(card)?);
+                    cards.extend(mode.row(self.top_result(card))?);
                 }
                 let mut items = if card.get("contents").is_some() {
                     contents(card)?
@@ -355,9 +383,12 @@ impl YTMusic {
                 }
                 (shelf, items, category)
             } else {
+                if !search_notice(row) {
+                    mode.skip("search.section");
+                }
                 continue;
             };
-            cards.extend(parse(items, category.as_deref())?);
+            cards.extend(parse(items, category.as_deref(), &mode)?);
             remaining += cards.len();
             shelves.push((cards, Page::Search.token(shelf), category));
         }
@@ -366,8 +397,9 @@ impl YTMusic {
             remaining -= cards.len();
             results.items.extend(cards);
             if kind.is_some() && token.is_some() {
+                let mode = mode.clone();
                 results.follow(Page::Search, token, move |rows| {
-                    parse(rows, category.as_deref())
+                    parse(rows, category.as_deref(), &mode)
                 });
                 results
                     .fill(options.limit.saturating_sub(remaining))

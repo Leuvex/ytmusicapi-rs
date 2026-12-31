@@ -139,7 +139,7 @@ impl YTMusic {
                     limit: None,
                     ..Default::default()
                 },
-                true,
+                super::Reading::Snapshot,
             )
             .await?;
         page.tracks = pager.items;

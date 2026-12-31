@@ -1191,3 +1191,41 @@ async fn mixed_search_distinguishes_user_channels() {
     ));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn search_report_keeps_good_hits_and_counts_bad_rows_across_pages() {
+    let bad = json!({"musicResponsiveListItemRenderer":{}});
+    let first = json!({"contents":{"sectionListRenderer":{"contents":[
+        {"musicCardShelfRenderer":{}},
+        {"musicShelfRenderer":{"contents":[row("First"),bad,{"futureRenderer":{}}],
+            "continuations":[{"nextContinuationData":{"continuation":"more"}}]}}
+    ]}}})
+    .to_string();
+    let last = json!({"continuationContents":{"musicShelfContinuation":{
+        "contents":[bad,row("Last"),{"messageRenderer":{}}]}}})
+    .to_string();
+    let (yt, server) = mock(&[&first, &first, &last, &first, "{}"]).await;
+    let options = || SearchOptions {
+        filter: Some(Filter::Songs),
+        limit: 5,
+        ..Default::default()
+    };
+    assert!(matches!(
+        yt.search("x", options()).await,
+        Err(Error::Format(_))
+    ));
+    let report = yt.search_with_report("x", options()).await.unwrap();
+    assert_eq!(report.skipped, 4);
+    assert_eq!(report.first_issue, Some("search.subtitle"));
+    let titles: Vec<_> = report
+        .value
+        .iter()
+        .map(|r| r.track().unwrap().title.as_deref().unwrap())
+        .collect();
+    assert_eq!(titles, ["First", "Last"]);
+    assert!(matches!(
+        yt.search_with_report("x", options()).await,
+        Err(Error::Format(_))
+    ));
+    assert_eq!(server.await.unwrap().len(), 5);
+}

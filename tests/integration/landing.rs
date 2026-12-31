@@ -185,3 +185,46 @@ async fn large_mixed_library_preserves_ids_order_and_page_boundaries() {
     assert!(diff.removed.into_iter().eq(0..110));
     assert_eq!(server.await.unwrap().len(), 50);
 }
+
+#[tokio::test]
+async fn library_reports_keep_good_cards_songs_and_artists() {
+    let bad = json!({"musicResponsiveListItemRenderer":{}});
+    let page =
+        sections(json!([{"musicShelfRenderer":{"contents":[track("One"),bad,track("Two")]}}]))
+            .to_string();
+    let artist = json!({"musicResponsiveListItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"UCtest"}}}});
+    let artists = sections(json!([{"musicShelfRenderer":{"contents":[bad,artist]}}])).to_string();
+    let (yt, server) = signed(&[&page, &page, &page, &page, &artists, &artists, "{}"]).await;
+    assert!(matches!(yt.get_library(None).await, Err(Error::Format(_))));
+    let mixed = yt.get_library_with_report(None).await.unwrap();
+    assert_eq!(
+        (mixed.value.len(), mixed.skipped, mixed.first_issue),
+        (2, 1, Some("track.title"))
+    );
+    assert!(matches!(
+        yt.get_library_songs(None, false, None).await,
+        Err(Error::Format(_))
+    ));
+    let songs = yt.get_library_songs_with_report(None, None).await.unwrap();
+    assert_eq!(
+        (songs.value.len(), songs.skipped, songs.first_issue),
+        (2, 1, Some("track.flexColumns"))
+    );
+    assert!(matches!(
+        yt.get_library_artists(None, None).await,
+        Err(Error::Format(_))
+    ));
+    let list = yt
+        .get_library_artists_with_report(None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (list.value.len(), list.skipped, list.first_issue),
+        (1, 1, Some("artist.browseId"))
+    );
+    assert!(matches!(
+        yt.get_library_with_report(None).await,
+        Err(Error::Format(_))
+    ));
+    assert_eq!(server.await.unwrap().len(), 7);
+}

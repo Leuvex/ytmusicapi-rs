@@ -1,4 +1,5 @@
 //! Mixed library landing page and its server-provided filters.
+use super::{ReadReport, Reading};
 use crate::{
     Card, Error, Pager, Result, YTMusic,
     content::*,
@@ -118,9 +119,24 @@ impl YTMusic {
     }
     /// Reads the first page of the mixed library, including filter buttons.
     pub async fn get_library_page(&self) -> Result<Pager<'_, Card>> {
-        self.landing(json!({"browseId":LANDING})).await
+        self.landing(json!({"browseId":LANDING}), Reading::Normal)
+            .await
     }
-    async fn landing(&self, body: Value) -> Result<Pager<'_, Card>> {
+
+    /// Displays usable mixed library cards, reporting damaged rows across pages.
+    pub async fn get_library_with_report(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<ReadReport<Vec<Card>>> {
+        let mode = Reading::report();
+        let mut page = self
+            .landing(json!({"browseId":LANDING}), mode.clone())
+            .await?;
+        page.fill(limit.unwrap_or(usize::MAX)).await?;
+        Ok(mode.finish(page.items))
+    }
+
+    async fn landing(&self, body: Value, mode: Reading) -> Result<Pager<'_, Card>> {
         self.require_auth()?;
         let response = self.post("browse", &body, None).await?;
         let section = if body.get("continuation").is_some() {
@@ -153,9 +169,10 @@ impl YTMusic {
                 let rows = shelf[key]
                     .as_array()
                     .ok_or(Error::Format("library.items"))?;
-                pager.items.extend(cards(rows)?);
+                pager.items.extend(mode.rows(rows, cards)?);
                 let (kind, token) = kind.with_inline_token(shelf, rows);
-                pager.follow(kind, token, cards);
+                let mode = mode.clone();
+                pager.follow(kind, token, move |rows| mode.rows(rows, cards));
             }
         }
         if !known && !contents(section)?.is_empty() {
@@ -197,7 +214,7 @@ impl Pager<'_, Card> {
             .ok_or(Error::Invalid("library sort"))?;
         let mut next = self
             .client
-            .landing(json!({"continuation":sort.token}))
+            .landing(json!({"continuation":sort.token}), Reading::Normal)
             .await?;
         if next.library_sorts.is_empty() {
             next.library_sorts = std::mem::take(&mut self.library_sorts);
@@ -228,7 +245,7 @@ impl Pager<'_, Card> {
         } else {
             json!({"browseId":LANDING})
         };
-        *self = self.client.landing(body).await?;
+        *self = self.client.landing(body, Reading::Normal).await?;
         Ok(())
     }
 }

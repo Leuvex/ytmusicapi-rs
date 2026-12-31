@@ -6,6 +6,7 @@
 // is enabled, the client retries short pages and keeps the longest response.
 
 use super::artists::artist_albums;
+use super::{ReadReport, Reading};
 use crate::{Album, Artist, Feedback, Playlist, PodcastSummary, Track, cards::parse};
 use crate::{Error, Result, YTMusic, content::*, page::checked_next_token};
 use serde_json::{Value, json};
@@ -73,6 +74,26 @@ impl YTMusic {
         )
         .await
     }
+    /// Displays saved songs with a count of discarded rows. Reads each page once.
+    pub async fn get_library_songs_with_report(
+        &self,
+        limit: Option<usize>,
+        order: Option<LibraryOrder>,
+    ) -> Result<ReadReport<Vec<Track>>> {
+        let mode = Reading::report();
+        let songs = self
+            .library(
+                "FEmusic_liked_videos",
+                Songs,
+                limit,
+                order,
+                false,
+                |items| mode.rows(items, |rows| track_list(rows, TrackList::Regular)),
+            )
+            .await?;
+        Ok(mode.finish(songs))
+    }
+
     /// Lists saved albums in the requested order. Pass `None` as the limit for all pages.
     pub async fn get_library_albums(
         &self,
@@ -89,6 +110,26 @@ impl YTMusic {
         )
         .await
     }
+    /// Displays library artists and reports malformed rows such as missing browse IDs.
+    pub async fn get_library_artists_with_report(
+        &self,
+        limit: Option<usize>,
+        order: Option<LibraryOrder>,
+    ) -> Result<ReadReport<Vec<Artist>>> {
+        let mode = Reading::report();
+        let items = self
+            .library(
+                "FEmusic_library_corpus_track_artists",
+                Artists,
+                limit,
+                order,
+                false,
+                |rows| mode.rows(rows, artists),
+            )
+            .await?;
+        Ok(mode.finish(items))
+    }
+
     /// Lists artists represented in the library. Use [`Self::get_library_subscriptions`] for
     /// followed channels.
     pub async fn get_library_artists(
@@ -168,7 +209,7 @@ impl YTMusic {
         limit: Option<usize>,
         order: Option<LibraryOrder>,
         validate: bool,
-        read: fn(&[Value]) -> Result<Vec<T>>,
+        read: impl Fn(&[Value]) -> Result<Vec<T>>,
     ) -> Result<Vec<T>> {
         self.require_auth()?;
         if validate && limit.is_none() {

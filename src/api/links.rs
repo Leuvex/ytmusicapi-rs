@@ -48,47 +48,14 @@ impl YTMusic {
         browse: fn(&str) -> Option<T>,
     ) -> Result<T> {
         let invalid = || Error::Invalid("YouTube URL");
-        let link = reqwest::Url::parse(url).map_err(|_| invalid())?;
-        if !matches!(link.scheme(), "https" | "http")
-            || !link.username().is_empty()
-            || link.password().is_some()
-            || link.port().is_some()
-            || url.contains(['\\', '\r', '\n', '\t'])
-        {
-            return Err(invalid());
+        let (url, direct) = direct_link(url)?;
+        if let Some(link) = direct {
+            return Ok(T::from(link));
         }
-        let short = match link.host_str() {
-            Some("youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com") => {
-                false
-            }
-            Some("youtu.be") => true,
-            _ => return Err(invalid()),
-        };
-        let path = link.path().strip_suffix('/').unwrap_or(link.path());
-        let mut video = None;
-        let mut playlist = None;
-        for (key, value) in link.query_pairs() {
-            let target = match key.as_ref() {
-                "v" => &mut video,
-                "list" => &mut playlist,
-                _ => continue,
-            };
-            if !valid_id(&value) || target.replace(value).is_some() {
-                return Err(invalid());
-            }
-        }
-        let list = playlist.as_deref();
+        let path = url.path().strip_suffix('/').unwrap_or(url.path());
         let path = path.strip_prefix('/').ok_or_else(invalid)?;
-        if short {
-            return video_link(path, list).map(T::from).ok_or_else(invalid);
-        }
         let (kind, id) = path.split_once('/').unwrap_or((path, ""));
         match kind {
-            "watch" if id.is_empty() => {
-                video_link(video.as_deref().ok_or_else(invalid)?, list).map(T::from)
-            }
-            "shorts" | "live" | "embed" => video_link(id, list).map(T::from),
-            "playlist" if id.is_empty() => list.map(playlist_link).map(T::from),
             "channel" if id.starts_with("UC") => browse(id),
             "browse" => browse(id),
             _ => {
@@ -116,6 +83,49 @@ impl YTMusic {
         }
         .ok_or_else(invalid)
     }
+}
+
+// Shared with playlist import. Never resolve handles or request a supplied URL here.
+pub(super) fn direct_link(url: &str) -> Result<(reqwest::Url, Option<Link>)> {
+    let invalid = || Error::Invalid("YouTube URL");
+    let link = reqwest::Url::parse(url).map_err(|_| invalid())?;
+    if !matches!(link.scheme(), "https" | "http")
+        || !link.username().is_empty()
+        || link.password().is_some()
+        || link.port().is_some()
+        || url.contains(['\\', '\r', '\n', '\t'])
+    {
+        return Err(invalid());
+    }
+    let short = match link.host_str() {
+        Some("youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com") => false,
+        Some("youtu.be") => true,
+        _ => return Err(invalid()),
+    };
+    let path = link.path().strip_suffix('/').unwrap_or(link.path());
+    let mut video = None;
+    let mut playlist = None;
+    for (key, value) in link.query_pairs() {
+        let target = match key.as_ref() {
+            "v" => &mut video,
+            "list" => &mut playlist,
+            _ => continue,
+        };
+        if !valid_id(&value) || target.replace(value).is_some() {
+            return Err(invalid());
+        }
+    }
+    let list = playlist.as_deref();
+    let path = path.strip_prefix('/').ok_or_else(invalid)?;
+    let (kind, id) = path.split_once('/').unwrap_or((path, ""));
+    let direct = match kind {
+        _ if short => video_link(path, list),
+        "watch" if id.is_empty() => video_link(video.as_deref().ok_or_else(invalid)?, list),
+        "shorts" | "live" | "embed" => video_link(id, list),
+        "playlist" if id.is_empty() => list.map(playlist_link),
+        _ => return Ok((link, None)),
+    };
+    Ok((link, Some(direct.ok_or_else(invalid)?)))
 }
 
 // Url escapes non-ASCII names. Keep those bytes, but reject escaped ASCII separators.

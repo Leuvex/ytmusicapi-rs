@@ -85,6 +85,26 @@ async fn main() -> Result<()> {
 
 For [lyrics](https://leuvex.github.io/ytmusicapi-rs/en/examples/demo-lyrics), use the track's `video_id` to [load the playback queue](https://leuvex.github.io/ytmusicapi-rs/en/api/get-watch-playlist). If `queue.lyrics` is `Some(lyrics_id)`, call [`yt.get_lyrics(&lyrics_id, true).await?`](https://leuvex.github.io/ytmusicapi-rs/en/api/get-lyrics) to request timestamps.
 
+## Preview a playlist file
+
+```rust
+use ytmusicapi::{PlaylistFormat, Result, YTMusic};
+
+fn main() -> Result<()> {
+    let input = "Artist - Title\nhttps://youtu.be/abc";
+    let preview = YTMusic::import_playlist(input, PlaylistFormat::Txt)?;
+    assert!(preview.skipped.is_empty());
+    let csv = YTMusic::export_playlist(&preview.tracks, PlaylistFormat::Csv)?;
+    let restored = YTMusic::import_playlist(&csv, PlaylistFormat::Csv)?;
+    assert_eq!(restored.tracks, preview.tracks);
+    Ok(())
+}
+```
+
+These methods work offline with UTF-8 JSON, CSV, TXT, M3U, M3U8 and PLS. They never open paths or fetch links. Check `preview.skipped` (zero-based entry positions) and review tracks without a `video_id` before writing. M3U and PLS use YouTube page URLs. Keep the `#YTMUSIC:` comments or `X-YTMusicN` fields to preserve artist names, album, duration, explicit flag and video type. No account tokens are exported.
+
+For display, `search_with_report`, `get_playlist_with_report`, `get_library_with_report`, `get_library_songs_with_report` and `get_library_artists_with_report` return usable data in `value`. Check `skipped` and `first_issue` for damaged rows and `extras_error` for an optional recommendation failure. Use the regular sync planner for edits.
+
 ## Working with your account
 
 Use a [browser session](https://leuvex.github.io/ytmusicapi-rs/en/guide/login) to access your Music library and edit playlists. [OAuth device sign-in](https://leuvex.github.io/ytmusicapi-rs/en/examples/google) grants access to specific clients. A successful Google login does not guarantee access to the Music account menu or playlist edits.
