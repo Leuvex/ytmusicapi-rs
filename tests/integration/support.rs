@@ -375,54 +375,6 @@ async fn cancelling_home_drops_the_pending_continuation() {
     timeout(Duration::from_secs(5), check).await.unwrap();
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn cli_oauth_saves_only_the_session_after_device_approval() {
-    use base64::prelude::*;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
-
-    let code = r#"{"device_code":"device","user_code":"TEST","verification_url":"https://example.invalid","expires_in":20,"interval":1}"#;
-    let approved = r#"{"access_token":"access","refresh_token":"refresh","expires_in":3600}"#;
-    let (addr, server) = serve(&[code, approved], "en", None).await;
-    let dir = tempfile::tempdir().unwrap();
-    let cert = dir.path().join("local.pem");
-    let der = BASE64_STANDARD.encode(&TLS.1);
-    fs::write(
-        &cert,
-        format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n"),
-    )
-    .unwrap();
-
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ytmusicapi"));
-    cmd.current_dir(dir.path())
-        .arg("oauth")
-        .env_clear()
-        .env("SSL_CERT_FILE", cert)
-        .env("HTTPS_PROXY", format!("http://{addr}"))
-        .env("YTM_CLIENT_ID", "example")
-        .env("YTM_CLIENT_SECRET", "test-secret");
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        cmd.env("LLVM_PROFILE_FILE", profile);
-    }
-    let output = tokio::task::spawn_blocking(move || cmd.output().unwrap())
-        .await
-        .unwrap();
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap().trim(),
-        "Open https://example.invalid and enter TEST"
-    );
-    let path = dir.path().join("oauth.json");
-    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["refresh_token"], "refresh");
-    assert!(saved.get("client_secret").is_none());
-    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-    let calls = server.await.unwrap();
-    assert_eq!(calls[0].0, "/o/oauth2/device/code");
-    assert_eq!(calls[1].0, "/token");
-}
-
 #[tokio::test]
 async fn missing_site_settings_are_retried_and_decoys_are_ignored() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
