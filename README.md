@@ -13,6 +13,14 @@
 </p>
 
 <p align="center">
+  Tested on&nbsp;
+  <img src=".github/readme/linux.svg" width="20" height="20" alt="">&nbsp;Linux &nbsp;·&nbsp;
+  <img src=".github/readme/windows.svg" width="18" height="18" alt="">&nbsp;Windows &nbsp;·&nbsp;
+  <img src=".github/readme/macos.svg" width="19" height="19" alt="">&nbsp;macOS &nbsp;|&nbsp;
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/52959428444">View checks ↗</a>
+</p>
+
+<p align="center">
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/"><img src=".github/readme/docs.svg" alt="Documentation"></a>
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/guide/start"><img src=".github/readme/start.svg" alt="Quick start"></a>
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/api"><img src=".github/readme/api.svg" alt="API reference"></a>
