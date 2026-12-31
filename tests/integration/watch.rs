@@ -461,3 +461,39 @@ async fn only_exact_position_overlaps_are_collapsed() {
     );
     assert_eq!(server.await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn queue_and_lyrics_follow_tab_types_instead_of_positions() {
+    let lyrics = |disabled: bool| {
+        json!({"tabRenderer":{"unselectable":disabled,"endpoint":{"browseEndpoint":{
+        "browseId":"lyrics","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{
+        "pageType":"MUSIC_PAGE_TYPE_TRACK_LYRICS"}}}}}})
+    };
+    let item = json!({"playlistPanelVideoWrapperRenderer":{"primaryRenderer":{"playlistPanelVideoRenderer":{
+        "videoId":"A","title":{"runs":[{"text":"Track"}]},"navigationEndpoint":{"watchEndpoint":{"playlistId":"PLx"}}}}}});
+    let queue = json!({"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[item]}}}}}});
+    let page = |tabs: Value| {
+        json!({"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{
+        "watchNextTabbedResultsRenderer":{"tabs":tabs}}}}})
+        .to_string()
+    };
+    let (yt, server) = mock(&[
+        &page(json!([lyrics(false), queue])),
+        &page(json!([queue, lyrics(true)])),
+        &page(json!([queue])),
+    ])
+    .await;
+    for expected in [Some("lyrics"), None, None] {
+        let out = yt
+            .get_watch_playlist(WatchOptions {
+                video_id: Some("A"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.lyrics.as_deref(), expected);
+        assert_eq!(out.playlist_id.as_deref(), Some("PLx"));
+        assert_eq!(out.tracks.len(), 1);
+    }
+    server.await.unwrap();
+}

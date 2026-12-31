@@ -245,7 +245,10 @@ impl YTMusic {
         let response = self.post("next", &body, None).await?;
         let tabs = &response["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]
             ["watchNextTabbedResultsRenderer"]["tabs"];
-        let renderer = &tabs[0]["tabRenderer"]["content"]["musicQueueRenderer"];
+        let renderer = list(tabs)
+            .iter()
+            .find_map(|t| t.pointer("/tabRenderer/content/musicQueueRenderer"))
+            .ok_or(Error::Format("queue.renderer"))?;
         let filters = if with_filters {
             list(&renderer["subHeaderChipCloud"]["chipCloudRenderer"]["chips"])
                 .iter()
@@ -256,10 +259,10 @@ impl YTMusic {
         };
         let panel = &renderer["content"]["playlistPanelRenderer"];
         let rows = contents(panel)?;
-        let id = rows.iter().find_map(|r| {
-            r["playlistPanelVideoRenderer"]["navigationEndpoint"]["watchEndpoint"]["playlistId"]
-                .as_str()
-        });
+        let id = rows
+            .iter()
+            .filter_map(queue_video)
+            .find_map(|r| r["navigationEndpoint"]["watchEndpoint"]["playlistId"].as_str());
         let id = id.or_else(|| filter.and_then(|chip| chip.playlist_id.as_deref()));
         let mut out = Queue {
             playlist_id: id.map(str::to_owned),
@@ -267,7 +270,7 @@ impl YTMusic {
         };
         for tab in list(tabs) {
             let tab = &tab["tabRenderer"];
-            if tab.get("unselectable").is_some() {
+            if tab["unselectable"] == true {
                 continue;
             }
             let browse = &tab["endpoint"]["browseEndpoint"];

@@ -17,11 +17,16 @@ use serde_json::Value;
 use std::{io::Write, path::Path};
 use tokio::sync::Mutex;
 
+struct OAuthToken {
+    data: Value,
+    last_failure: Option<(tokio::time::Instant, &'static str)>,
+}
+
 /// Credentials for one account. Guest requests do not require a session.
 pub struct Session {
     headers: HeaderMap,
     browser: bool,
-    oauth: Option<(OAuthCredentials, Mutex<Value>)>,
+    oauth: Option<(OAuthCredentials, Mutex<OAuthToken>)>,
 }
 
 fn secret(s: &str) -> Result<HeaderValue> {
@@ -109,7 +114,7 @@ impl Session {
     pub async fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref().to_owned();
         let bytes = if let Some((_, token)) = &self.oauth {
-            serde_json::to_vec(&*token.lock().await)?
+            serde_json::to_vec(&token.lock().await.data)?
         } else {
             let mut data = serde_json::Map::new();
             for (name, value) in &self.headers {
@@ -185,7 +190,20 @@ impl YTMusic {
             .as_ref()
             .ok_or(Error::AuthenticationRequired)?;
         let mut guard = token.lock().await;
-        credentials.access(&mut guard).await
+        if let Some((failed, reason)) = guard.last_failure
+            && failed.elapsed() < std::time::Duration::from_secs(5)
+        {
+            return Err(Error::OAuth(reason));
+        }
+        let result = credentials.access(&mut guard.data).await;
+        guard.last_failure = result.as_ref().err().map(|e| {
+            let reason = match e {
+                Error::OAuth(code) => *code,
+                _ => "refresh temporarily unavailable",
+            };
+            (tokio::time::Instant::now(), reason)
+        });
+        result
     }
 
     pub(crate) fn browser_session(&self) -> bool {

@@ -5,7 +5,7 @@
 // `get_code` starts device sign-in. `setup_oauth` adjusts polling when the server
 // asks it to slow down. `access` refreshes a token before it expires.
 
-use super::{Error, Result, Session, secret};
+use super::{Error, OAuthToken, Result, Session, secret};
 use reqwest::{Client, header::HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
@@ -215,7 +215,13 @@ impl Session {
         Ok(Self {
             headers: Default::default(),
             browser: false,
-            oauth: Some((credentials, Mutex::new(token))),
+            oauth: Some((
+                credentials,
+                Mutex::new(OAuthToken {
+                    data: token,
+                    last_failure: None,
+                }),
+            )),
         })
     }
 }

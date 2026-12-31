@@ -128,6 +128,38 @@ async fn oauth_refresh_is_shared_and_save_is_explicit() {
 }
 
 #[tokio::test]
+async fn failed_refresh_is_throttled_across_clients_and_recovers() {
+    let (addr, server) = serve(
+        &[
+            r#"{"error":"invalid_grant"}"#,
+            r#"{"access_token":"new","expires_in":3600}"#,
+        ],
+        "ru",
+        None,
+    )
+    .await;
+    let session = Session::from_json(
+        r#"{"access_token":"old","refresh_token":"refresh","expires_at":1}"#,
+        Some(credentials(addr)),
+    )
+    .unwrap();
+    let yt = client(addr, "ru", Some(session), None);
+    let (music, data, tv) = tokio::join!(
+        yt.headers(),
+        yt.check_session(),
+        yt.get_tv_playlists(Some(0))
+    );
+    for result in [music.map(drop), data.map(drop), tv.map(drop)] {
+        assert!(matches!(result, Err(Error::OAuth("invalid_grant"))));
+    }
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    tokio::time::resume();
+    assert_eq!(yt.headers().await.unwrap()[AUTHORIZATION], "Bearer new");
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn invalid_refresh_keeps_the_saved_session_usable() {
     let (addr, server) = serve(
         &[
