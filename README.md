@@ -9,7 +9,7 @@
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/changelog"><img src=".github/readme/version.svg" alt="Library version"></a>
   <a href="Cargo.toml"><img src=".github/readme/rust.svg" alt="Rust edition 2024"></a>
   <a href="LICENSE"><img src=".github/readme/mit.svg" alt="MIT license"></a>
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53003452989"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53031180491"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 Use **Rust 1.89 or newer**. The Cargo package is `ytmusic-client`; import it as `ytmusicapi` in Rust.
 
-Once published, use Git tag `v1.4.0` by adding these dependencies to your app's `Cargo.toml`:
+To use Git tag `v1.4.0`, add these dependencies to your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
