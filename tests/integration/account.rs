@@ -562,7 +562,7 @@ async fn personal_upload_details_and_deletion() {
 #[tokio::test]
 async fn upload_checks_size_host_and_final_status() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a & b.mp3");
+    let path = dir.path().join("size.mp3");
     let (yt, server) = signed(&[
         "foreign", "start", "409", "start", "done", "400", "start", "done", "start", "409", "500",
         "start", "500",
@@ -588,7 +588,7 @@ async fn upload_checks_size_host_and_final_status() {
         yt.upload_song(&path).await,
         Err(Error::Invalid("file must be smaller than 300 MiB"))
     ));
-    let path = path.with_extension("Mp3");
+    let path = dir.path().join("a & b.Mp3");
     std::fs::write(&path, vec![42; 131073]).unwrap();
     assert!(matches!(
         yt.upload_song(&path).await,
