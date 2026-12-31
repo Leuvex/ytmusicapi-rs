@@ -467,14 +467,6 @@ async fn standard_youtube_links_resolve_without_network() {
             json!({"resultType":"playlist","playlistId":"PL42"}),
         ),
         (
-            "https://music.youtube.com/browse/MPSPshow",
-            json!({"resultType":"podcast","browseId":"MPSPshow"}),
-        ),
-        (
-            "https://music.youtube.com/browse/MPEDvideo",
-            json!({"resultType":"episode","browseId":"MPEDvideo"}),
-        ),
-        (
             "https://music.youtube.com/browse/MPREb12",
             json!({"resultType":"album","browseId":"MPREb12"}),
         ),
@@ -487,9 +479,49 @@ async fn standard_youtube_links_resolve_without_network() {
             json!({"resultType":"channel","browseId":"UC123"}),
         ),
     ] {
-        assert_eq!(json!(yt.resolve_url(url).await.unwrap()), expected);
+        let link = yt.resolve_url(url).await.unwrap();
+        // Downstream matches written for 1.1.0 must remain exhaustive.
+        match &link {
+            Link::Video { .. }
+            | Link::Playlist { .. }
+            | Link::Album { .. }
+            | Link::Channel { .. } => {}
+        }
+        assert_eq!(json!(link), expected);
+        let detailed = yt.resolve_url_detailed(url).await.unwrap();
+        assert_eq!(json!(detailed), expected);
+        assert_eq!(detailed, ResolvedLink::Standard(link));
     }
     assert_offline();
+}
+
+#[tokio::test]
+async fn podcast_links_are_opt_in_and_keep_their_browse_ids() {
+    let (addr, assert_offline) = watch_connections();
+    let yt = client(addr, "ru", Some(browser()), None);
+    for (id, kind) in [("MPSPshow", "podcast"), ("MPEDvideo", "episode")] {
+        let url = format!("https://music.youtube.com/browse/{id}");
+        assert!(matches!(yt.resolve_url(&url).await, Err(Error::Invalid(_))));
+        assert_eq!(
+            json!(yt.resolve_url_detailed(&url).await.unwrap()),
+            json!({"resultType":kind,"browseId":id})
+        );
+    }
+    assert_offline();
+    let reply = r#"{"endpoint":{"browseEndpoint":{"browseId":"MPSPshow"}}}"#;
+    let (yt, server) = mock(&[reply, reply]).await;
+    let url = "https://youtube.com/@show";
+    assert!(matches!(
+        yt.resolve_url(url).await,
+        Err(Error::Format("resolve_url.endpoint"))
+    ));
+    assert_eq!(
+        yt.resolve_url_detailed(url).await.unwrap(),
+        ResolvedLink::Podcast {
+            browse_id: "MPSPshow".into()
+        }
+    );
+    assert_eq!(server.await.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -524,7 +556,8 @@ async fn unsafe_ambiguous_and_incomplete_links_fail_before_any_request() {
         "https://music.youtube.com/browse/FEmusic_home",
     ] {
         assert!(
-            matches!(yt.resolve_url(url).await, Err(Error::Invalid(_))),
+            matches!(yt.resolve_url(url).await, Err(Error::Invalid(_)))
+                && matches!(yt.resolve_url_detailed(url).await, Err(Error::Invalid(_))),
             "{url}"
         );
     }

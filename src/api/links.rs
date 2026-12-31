@@ -3,19 +3,50 @@
 // Rust port by Max (Leuvex)
 // SPDX-License-Identifier: MIT
 
-use crate::Link;
 use crate::{
     Error, Result, YTMusic,
     content::{playlist_id, valid_id},
     http::MUSIC_ORIGIN,
 };
+use crate::{Link, ResolvedLink};
 use serde_json::json;
 
 impl YTMusic {
     /// Resolves a public YouTube or YouTube Music URL. Direct IDs are parsed locally. For handles,
     /// `/c/` and `/user/`, only the path is sent to `navigation/resolve_url`. Video links can
-    /// retain both a video and a playlist ID. Podcast and episode browse IDs keep their prefixes.
+    /// retain both a video and a playlist ID. For podcast and episode pages, use
+    /// [`Self::resolve_url_detailed`].
     pub async fn resolve_url(&self, url: &str) -> Result<Link> {
+        self.resolve_link(url, browse_link).await
+    }
+
+    /// Resolves the same URLs as [`Self::resolve_url`] and also recognizes podcast and
+    /// episode pages. Pass their browse IDs to [`Self::get_podcast`] or [`Self::get_episode`].
+    pub async fn resolve_url_detailed(&self, url: &str) -> Result<ResolvedLink> {
+        self.resolve_link(url, |id| {
+            if !valid_id(id) {
+                return None;
+            }
+            if id.starts_with("MPSP") && id.len() > 4 {
+                Some(ResolvedLink::Podcast {
+                    browse_id: id.into(),
+                })
+            } else if id.starts_with("MPED") && id.len() > 4 {
+                Some(ResolvedLink::Episode {
+                    browse_id: id.into(),
+                })
+            } else {
+                browse_link(id).map(ResolvedLink::Standard)
+            }
+        })
+        .await
+    }
+
+    async fn resolve_link<T: From<Link>>(
+        &self,
+        url: &str,
+        browse: fn(&str) -> Option<T>,
+    ) -> Result<T> {
         let invalid = || Error::Invalid("YouTube URL");
         let link = reqwest::Url::parse(url).map_err(|_| invalid())?;
         if !matches!(link.scheme(), "https" | "http")
@@ -49,15 +80,17 @@ impl YTMusic {
         let list = playlist.as_deref();
         let path = path.strip_prefix('/').ok_or_else(invalid)?;
         if short {
-            return video_link(path, list).ok_or_else(invalid);
+            return video_link(path, list).map(T::from).ok_or_else(invalid);
         }
         let (kind, id) = path.split_once('/').unwrap_or((path, ""));
         match kind {
-            "watch" if id.is_empty() => video_link(video.as_deref().ok_or_else(invalid)?, list),
-            "shorts" | "live" | "embed" => video_link(id, list),
-            "playlist" if id.is_empty() => list.map(playlist_link),
-            "channel" if id.starts_with("UC") => browse_link(id),
-            "browse" => browse_link(id),
+            "watch" if id.is_empty() => {
+                video_link(video.as_deref().ok_or_else(invalid)?, list).map(T::from)
+            }
+            "shorts" | "live" | "embed" => video_link(id, list).map(T::from),
+            "playlist" if id.is_empty() => list.map(playlist_link).map(T::from),
+            "channel" if id.starts_with("UC") => browse(id),
+            "browse" => browse(id),
             _ => {
                 let name = match kind {
                     "c" | "user" => id,
@@ -72,11 +105,11 @@ impl YTMusic {
                 let endpoint = &data["endpoint"];
                 let list = playlist_id(endpoint).filter(|id| valid_id(id));
                 let result = if let Some(id) = endpoint["watchEndpoint"]["videoId"].as_str() {
-                    video_link(id, list)
+                    video_link(id, list).map(T::from)
                 } else if let Some(id) = endpoint["browseEndpoint"]["browseId"].as_str() {
-                    browse_link(id)
+                    browse(id)
                 } else {
-                    list.map(playlist_link)
+                    list.map(playlist_link).map(T::from)
                 };
                 return result.ok_or(Error::Format("resolve_url.endpoint"));
             }
@@ -130,14 +163,6 @@ fn browse_link(id: &str) -> Option<Link> {
     }
     if id.starts_with("MPRE") && id.len() > 4 {
         Some(Link::Album {
-            browse_id: id.into(),
-        })
-    } else if id.starts_with("MPSP") && id.len() > 4 {
-        Some(Link::Podcast {
-            browse_id: id.into(),
-        })
-    } else if id.starts_with("MPED") && id.len() > 4 {
-        Some(Link::Episode {
             browse_id: id.into(),
         })
     } else if id.starts_with("UC") && id.len() > 2 {

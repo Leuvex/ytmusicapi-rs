@@ -647,12 +647,32 @@ pub enum Link {
     Channel {
         browse_id: String,
     },
+}
+
+/// Target returned by [`crate::YTMusic::resolve_url_detailed`]. Standard links serialize
+/// exactly like [`Link`]. Podcast and episode IDs retain their `MPSP` and `MPED` prefixes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "resultType",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+#[non_exhaustive]
+pub enum ResolvedLink {
     Podcast {
         browse_id: String,
     },
     Episode {
         browse_id: String,
     },
+    #[serde(untagged)]
+    Standard(Link),
+}
+
+impl From<Link> for ResolvedLink {
+    fn from(link: Link) -> Self {
+        Self::Standard(link)
+    }
 }
 
 /// Artist preferences and the values needed to update them.
