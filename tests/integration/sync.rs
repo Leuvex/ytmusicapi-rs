@@ -85,13 +85,23 @@ async fn missing_items_stop_on_unknown_rejected_or_partial_write() {
         &first,
         OK,
         &first,
+        &first,
+        &first,
     ])
     .await;
     let add = || yt.add_missing_playlist_items("PL1", &["b"]);
     assert!(matches!(add().await, Err(Error::UnknownOutcome)));
     assert!(matches!(add().await, Err(Error::Rejected)));
     assert!(matches!(add().await, Err(Error::UnknownOutcome)));
-    assert_eq!(server.await.unwrap().len(), 7);
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 9);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(path, _)| path.contains("edit_playlist"))
+            .count(),
+        3
+    );
 }
 #[tokio::test]
 async fn stale_or_empty_plans_cannot_write() {
@@ -197,4 +207,25 @@ async fn reject_partial_or_unidentified_snapshots_before_any_write() {
             .is_err()
     );
     assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn delayed_order_and_conflicting_edits_never_replay_a_move() {
+    let before = page("PL1", &[("a", "1"), ("b", "2")]);
+    let after = page("PL1", &[("b", "2"), ("a", "1")]);
+    let conflict = page("PL1", &[("b", "2"), ("a", "3")]);
+    let (yt, server) = signed(&[&before, OK, &before, &after, &before, OK, &conflict]).await;
+    let order = [entry("b", "2"), entry("a", "1")];
+    yt.reorder_playlist_items("PL1", &order).await.unwrap();
+    assert!(matches!(
+        yt.reorder_playlist_items("PL1", &order).await,
+        Err(Error::UnknownOutcome)
+    ));
+    let calls = server.await.unwrap();
+    let writes = calls
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (path, _))| path.contains("edit_playlist").then_some(i))
+        .collect::<Vec<_>>();
+    assert_eq!(writes, [1, 5]);
 }

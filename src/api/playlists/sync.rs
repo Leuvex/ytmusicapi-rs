@@ -155,12 +155,36 @@ impl YTMusic {
         Ok(tracks)
     }
 
-    async fn verify_entries(&self, id: &str, expected: &[PlaylistEntry]) -> Result<()> {
-        let tracks = self
-            .snapshot(id, true)
-            .await
-            .map_err(|_| Error::UnknownOutcome)?;
-        if entries(&tracks).map_err(|_| Error::UnknownOutcome)? != expected {
+    // After a successful edit the first reads can still show the exact old snapshot.
+    // Never repeat the write or wait through a conflicting edit.
+    async fn updated_entries(
+        &self,
+        id: &str,
+        before: &[PlaylistEntry],
+    ) -> Result<Vec<PlaylistEntry>> {
+        for delay in [0, 500, 1500] {
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            let tracks = self
+                .snapshot(id, true)
+                .await
+                .map_err(|_| Error::UnknownOutcome)?;
+            let current = entries(&tracks).map_err(|_| Error::UnknownOutcome)?;
+            if current != before {
+                return Ok(current);
+            }
+        }
+        Err(Error::UnknownOutcome)
+    }
+
+    async fn verify_entries<'a>(
+        &self,
+        id: &str,
+        before: &[PlaylistEntry],
+        expected: impl Iterator<Item = &'a PlaylistEntry>,
+    ) -> Result<()> {
+        if !self.updated_entries(id, before).await?.iter().eq(expected) {
             return Err(Error::UnknownOutcome);
         }
         Ok(())
@@ -182,11 +206,7 @@ impl YTMusic {
         let old = entries(before)?;
         let edit = self.add_playlist_items(id, missing, None, repeats).await?;
         confirm_edit(&edit)?;
-        let after = self
-            .snapshot(id, true)
-            .await
-            .map_err(|_| Error::UnknownOutcome)?;
-        let current = entries(&after).map_err(|_| Error::UnknownOutcome)?;
+        let current = self.updated_entries(id, &old).await?;
         let previous: HashSet<_> = old.iter().map(|v| &v.set_video_id).collect();
         let (retained, added): (Vec<_>, Vec<_>) = current
             .into_iter()
@@ -306,12 +326,11 @@ impl YTMusic {
             return Err(Error::Invalid("duplicate selection"));
         }
         let remaining = all
-            .into_iter()
+            .iter()
             .enumerate()
-            .filter_map(|(i, e)| (!indices.contains(&i)).then_some(e))
-            .collect::<Vec<_>>();
+            .filter_map(|(i, e)| (!indices.contains(&i)).then_some(e));
         confirm_edit(&self.remove_playlist_items(id, selected).await?)?;
-        self.verify_entries(id, &remaining).await
+        self.verify_entries(id, &all, remaining).await
     }
 
     /// Applies a complete permutation of an owned playlist. At most 100 moves per call.
@@ -319,26 +338,27 @@ impl YTMusic {
         self.require_auth()?;
         let id = playlist_key(id)?;
         let current = entries(&self.snapshot(id, true).await?)?;
-        self.reorder(id, current, order).await
+        self.reorder(id, &current, order).await
     }
 
     async fn reorder(
         &self,
         id: &str,
-        mut current: Vec<PlaylistEntry>,
+        before: &[PlaylistEntry],
         order: &[PlaylistEntry],
     ) -> Result<()> {
-        if current.len() != order.len() {
+        if before.len() != order.len() {
             return Err(Error::Invalid("playlist order length"));
         }
+        let mut current = before.iter().collect::<Vec<_>>();
         let mut actions = Vec::new();
         for (i, entry) in order.iter().enumerate() {
-            if current[i] == *entry {
+            if current[i] == entry {
                 continue;
             }
             let offset = current[i..]
                 .iter()
-                .position(|v| v == entry)
+                .position(|&v| v == entry)
                 .ok_or(Error::Invalid("playlist order"))?;
             if actions.len() >= 100 {
                 return Err(Error::Invalid("more than 100 playlist moves"));
@@ -350,7 +370,7 @@ impl YTMusic {
             return Ok(());
         }
         confirm_edit(&edit_result(self.update_playlist(id, actions).await?))?;
-        self.verify_entries(id, order).await
+        self.verify_entries(id, before, order.iter()).await
     }
 
     /// Applies one reviewed stage: additions, removals, or reordering, in that order.
@@ -382,13 +402,9 @@ impl YTMusic {
                 .iter()
                 .map(|&i| fresh.current[i].clone())
                 .collect::<Vec<_>>();
-            let remaining = fresh
-                .current
-                .into_iter()
-                .filter(|v| !remove.contains(v))
-                .collect::<Vec<_>>();
+            let remaining = fresh.current.iter().filter(|v| !remove.contains(v));
             confirm_edit(&self.remove_playlist_items(id, &remove).await?)?;
-            self.verify_entries(id, &remaining).await?;
+            self.verify_entries(id, &fresh.current, remaining).await?;
             return Ok(false);
         }
         let order = diff
@@ -397,7 +413,7 @@ impl YTMusic {
             .flatten()
             .map(|&i| fresh.current[i].clone())
             .collect::<Vec<_>>();
-        self.reorder(id, fresh.current, &order).await?;
+        self.reorder(id, &fresh.current, &order).await?;
         Ok(true)
     }
 }
