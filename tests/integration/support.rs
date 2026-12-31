@@ -472,12 +472,15 @@ async fn oversized_chunked_api_response_stops_without_retrying_the_write() {
                 socket.write_all(b"\r\n").await.unwrap();
             }
             socket.write_all(b"2\r\n{}\r\n0\r\n\r\n").await.unwrap();
+            // Flush the final TLS record containing the bytes over the limit before closing.
+            socket.shutdown().await.unwrap();
         }
     });
-    assert!(matches!(
-        yt.search("test", Default::default()).await,
-        Err(ytmusicapi::Error::Format("response too large"))
-    ));
+    let error = yt.search("test", Default::default()).await.unwrap_err();
+    assert!(
+        matches!(error, ytmusicapi::Error::Format("response too large")),
+        "{error:?}"
+    );
     assert!(matches!(
         yt.edit_song_library_status(&["test"]).await,
         Err(ytmusicapi::Error::UnknownOutcome)
