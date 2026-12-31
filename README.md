@@ -9,15 +9,17 @@
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/changelog"><img src=".github/readme/version.svg" alt="Library version"></a>
   <a href="Cargo.toml"><img src=".github/readme/rust.svg" alt="Rust edition 2024"></a>
   <a href="LICENSE"><img src=".github/readme/mit.svg" alt="MIT license"></a>
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53031180491"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53031397467"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
 </p>
 
 <p align="center">
   Tested on&nbsp;
   <img src=".github/readme/linux.svg" width="20" height="20" alt="">&nbsp;Linux &nbsp;·&nbsp;
   <img src=".github/readme/windows.svg" width="18" height="18" alt="">&nbsp;Windows &nbsp;·&nbsp;
-  <img src=".github/readme/macos.svg" width="19" height="19" alt="" title="macOS Intel and Apple silicon">&nbsp;macOS &nbsp;|&nbsp;
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml">View checks ↗</a>
+  <img src=".github/readme/macos.svg" width="19" height="19" alt="" title="macOS Intel and Apple silicon">&nbsp;macOS &nbsp;·&nbsp;
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53033545028"><img src=".github/readme/android.svg" width="23" height="23" alt="" title="ARM64 build, x86_64 emulator">&nbsp;Android Emulator</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53033545028"><img src=".github/readme/ios.svg" width="19" height="19" alt="" title="ARM64 build and simulator">&nbsp;iOS Simulator</a> &nbsp;|&nbsp;
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions">View checks ↗</a>
 </p>
 
 <p align="center">
@@ -55,6 +57,8 @@ ytmusic-client = "1.4.0"
 ```
 
 For a local checkout next to your app, use `ytmusic-client = { path = "../ytmusicapi-rs" }`.
+
+**Android:** [set up the platform certificate verifier](https://docs.rs/rustls-platform-verifier/0.7.1/rustls_platform_verifier/#android) before making HTTPS requests. See [what the mobile tests cover](https://leuvex.github.io/ytmusicapi-rs/en/guide/architecture).
 
 ## Find a song
 
