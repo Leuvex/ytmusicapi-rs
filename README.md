@@ -30,6 +30,11 @@
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/changelog"><img src=".github/readme/changes.svg" alt="Changelog"></a>
 </p>
 
+<p align="center">
+  <a href="https://leuvex.github.io/ytmusicapi-rs/en/llms.txt"><img src="https://leuvex.github.io/ytmusicapi-rs/assets/readme/ai-index.svg" alt="AI Docs · llms.txt"></a>
+  <a href="https://leuvex.github.io/ytmusicapi-rs/en/llms-full.txt"><img src="https://leuvex.github.io/ytmusicapi-rs/assets/readme/ai-full.svg" alt="AI Docs · Full reference"></a>
+</p>
+
 **ytmusicapi-rs** is an unofficial async YouTube Music client for Rust. It runs on Tokio and requires no Python runtime or media player.
 
 - Search for songs, artists, albums, videos and podcasts. [Page through results](https://leuvex.github.io/ytmusicapi-rs/en/examples/demo-pages) or [fetch tracks in batches](https://leuvex.github.io/ytmusicapi-rs/en/examples/demo-batch).
