@@ -30,9 +30,7 @@ impl YTMusic {
             .ok_or(Error::Format("artist.name"))?;
         let button = &header["subscriptionButton"]["subscribeButtonRenderer"];
         let rows = contents(section_list(&response)?)?;
-        let monthly = header["monthlyListenerCount"]["runs"][0]["text"]
-            .as_str()
-            .map(|s| s.trim_end_matches(" monthly audience"));
+        let monthly = text(&header["monthlyListenerCount"]);
         let mut out = json!({
             "description":null, "descriptionRuns":[], "views":null, "name":name,
             "channelId":button["channelId"],"subscribed":button["subscribed"],

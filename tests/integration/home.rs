@@ -360,6 +360,51 @@ async fn home_rows_keep_song_metadata_and_distinguish_videos_from_episodes() {
 }
 
 #[tokio::test]
+async fn spoken_audio_duration_ignores_dates_counts_and_linked_names() {
+    let tile = |label: &str| {
+        json!({"musicTwoRowItemRenderer":{
+            "title":{"runs":[{"text":"Talk"}]},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"MPT1",
+                "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{
+                    "pageType":"MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE"
+                }}}},
+            "subtitle":{"runs":[{"text":"10 sec","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}},
+                {"text":"2026"},{"text":label}]}
+        }})
+    };
+    let mut explicit = tile("10 sec");
+    explicit["musicTwoRowItemRenderer"]["lengthText"] = json!({"simpleText":"1:02"});
+    let page = sections(json!([{"gridRenderer":{"items":[
+        tile("30 сек."),tile("12秒"),tile("15초"),tile("2:05"),tile("42 views"),explicit
+    ]}}]))
+    .to_string();
+    let (yt, server) = mock(&[&page]).await;
+    let feed = yt.get_home(1).await.unwrap();
+    let SectionContents::Items(items) = &feed[0].contents else {
+        panic!()
+    };
+    let durations: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let track = item.track().unwrap();
+            (track.duration.as_deref(), track.duration_seconds)
+        })
+        .collect();
+    assert_eq!(
+        durations,
+        [
+            (Some("30 сек."), Some(30)),
+            (Some("12秒"), Some(12)),
+            (Some("15초"), Some(15)),
+            (Some("2:05"), Some(125)),
+            (None, None),
+            (Some("1:02"), Some(62))
+        ]
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn home_grid_distinguishes_browse_links_play_links_and_spoken_audio() {
     let tile = |name: &str, kind: &str, id: &str| {
         json!({"musicTwoRowItemRenderer":{
@@ -402,6 +447,7 @@ async fn home_grid_distinguishes_browse_links_play_links_and_spoken_audio() {
     assert_eq!(show.browse_id.as_deref(), Some("MPSP1"));
     assert_eq!(talk.artists[0].id.as_deref(), Some("UC1"));
     assert_eq!(talk.duration.as_deref(), Some("30 sec"));
+    assert_eq!(talk.duration_seconds, Some(30));
     assert_eq!(radio.playlist_id.as_deref(), Some("RD1"));
     assert_eq!(list.playlist_id.as_deref(), Some("PL1"));
     assert!(matches!(&feed[1].contents, SectionContents::Items(items)

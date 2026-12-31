@@ -415,12 +415,7 @@ impl YTMusic {
             .as_str()
             .ok_or(Error::Format("search.subtitle"))?;
         let kind = self.labels.kind(label);
-        let category = Some(
-            title(&card["header"]["musicCardShelfHeaderBasicRenderer"])["text"]
-                .as_str()
-                .unwrap_or("Top result")
-                .to_owned(),
-        );
+        let category = text(&card["header"]["musicCardShelfHeaderBasicRenderer"]["title"]);
         let thumbnails = images(thumbnails(card));
         let meta = list(runs).get(2..).unwrap_or_default();
         let name = title(card);

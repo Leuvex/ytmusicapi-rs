@@ -390,6 +390,17 @@ fn tile(v: &Value) -> Result<Card> {
         }
         Some("MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE") => {
             let runs = list(&v["subtitle"]["runs"]);
+            let seconds = |s: &str| duration(s.trim()).or_else(|| crate::locale::seconds_label(s));
+            let (duration, duration_seconds) = if let Some(label) = text(&v["lengthText"]) {
+                let value = seconds(&label);
+                (Some(label), value)
+            } else {
+                runs.iter()
+                    .filter(|r| r.get("navigationEndpoint").is_none())
+                    .filter_map(|r| r["text"].as_str())
+                    .find_map(|s| seconds(s).map(|n| (s.to_owned(), n)))
+                    .unzip()
+            };
             Card::Track(Track {
                 title: string(&run["text"]),
                 video_id: string(&play(&v["thumbnailOverlay"])["watchEndpoint"]["videoId"])
@@ -406,11 +417,8 @@ fn tile(v: &Value) -> Result<Card> {
                     .collect(),
                 browse_id: tile_browse_id(v).map(str::to_owned),
                 thumbnails: images(thumbnails(v)),
-                duration: runs
-                    .iter()
-                    .filter_map(|r| r["text"].as_str())
-                    .find(|s| s.starts_with(char::is_numeric) && s.ends_with(" sec"))
-                    .map(str::to_owned),
+                duration,
+                duration_seconds,
                 ..Default::default()
             })
         }
@@ -684,6 +692,22 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
             .as_array()
             .filter(|cols| !cols.is_empty())
             .ok_or(Error::Format("track.flexColumns"))?;
+        // Disabled placeholders have only a label. A real track can have the same title.
+        if !available
+            && cols.len() == 1
+            && column(row, 0)[0]["navigationEndpoint"].is_null()
+            && [
+                "playlistItemData",
+                "fixedColumns",
+                "overlay",
+                "menu",
+                "thumbnail",
+            ]
+            .iter()
+            .all(|key| row[*key].is_null())
+        {
+            continue;
+        }
         for i in 0..cols.len() {
             let run = &column(row, i)[0];
             if run["navigationEndpoint"].get("watchEndpoint").is_some() {
@@ -709,9 +733,6 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
         }
         let name_run = name.map(|i| &column(row, i)[0]);
         let name = name_run.and_then(|run| run["text"].as_str());
-        if name == Some("Song deleted") {
-            continue;
-        }
         let artists = artist
             .or(unknown)
             .or(channel)

@@ -830,6 +830,7 @@ async fn top_results_keep_album_playlist_and_episode_links() {
     };
     let mut album = card("Альбом", "MPRE1", json!({"text":"2025"}));
     let head = &mut album["musicCardShelfRenderer"];
+    head["header"] = json!({"musicCardShelfHeaderBasicRenderer":{"title":{"runs":[{"text":"Лучший "},{"text":"результат"}]}}});
     head["buttons"] =
         json!([{"buttonRenderer":{"command":{"watchPlaylistEndpoint":{"playlistId":"OLA1"}}}}]);
     head["subtitle"]["runs"][4]["text"] = json!("1:02:03");
@@ -855,6 +856,8 @@ async fn top_results_keep_album_playlist_and_episode_links() {
     else {
         panic!("unexpected top result types");
     };
+    assert_eq!(album.category.as_deref(), Some("Лучший результат"));
+    assert_eq!(list.category, None);
     assert_eq!(album.audio_playlist_id.as_deref(), Some("OLA1"));
     assert_eq!(album.year.as_deref(), Some("2025"));
     assert_eq!(album.duration_seconds, Some(3723));

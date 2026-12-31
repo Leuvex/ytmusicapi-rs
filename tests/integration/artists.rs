@@ -8,6 +8,32 @@
 use super::*;
 
 #[tokio::test]
+async fn monthly_listeners_keep_the_full_display_text() {
+    let page = |count: Value| {
+        let mut page = sections(json!([]));
+        page["header"] = json!({"musicImmersiveHeaderRenderer":{
+            "title":{"runs":[{"text":"Artist"}]}, "monthlyListenerCount":count
+        }});
+        page.to_string()
+    };
+    let (yt, server) = mock(&[
+        &page(json!({"runs":[{"text":"1.2M monthly audience"}]})),
+        &page(json!({"runs":[{"text":"1,2 млн "},{"text":"слушателей в месяц"}]})),
+        &page(json!({"simpleText":"月間リスナー 123 人"})),
+    ])
+    .await;
+    for label in [
+        "1.2M monthly audience",
+        "1,2 млн слушателей в месяц",
+        "月間リスナー 123 人",
+    ] {
+        let artist = yt.get_artist("UC1").await.unwrap();
+        assert_eq!(artist.monthly_listeners.as_deref(), Some(label));
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn localized_artist_shelves_keep_menu_video_ids() {
     let shelf = |name: &str, tile: Value| {
         json!({"musicCarouselShelfRenderer":{

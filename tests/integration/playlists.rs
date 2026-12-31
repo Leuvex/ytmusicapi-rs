@@ -836,12 +836,27 @@ async fn reliability_playlist_skips_unrelated_actions_and_deleted_pages() {
         {"appendContinuationItemsAction":{"continuationItems":rows}}]})
         .to_string()
     };
-    let middle = more(json!([track("Song deleted"), marker("two")]));
-    let last = more(json!([track("Last")]));
+    let placeholder = |label: &str| {
+        json!({"musicResponsiveListItemRenderer":{
+            "musicItemRendererDisplayPolicy":"MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT",
+            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":label}]}}}]
+        }})
+    };
+    let middle = more(json!([
+        placeholder("Song deleted"),
+        placeholder("Песня удалена"),
+        marker("two")
+    ]));
+    let mut unavailable = placeholder("Unavailable");
+    unavailable["musicResponsiveListItemRenderer"]["playlistItemData"] = json!({"videoId":"known"});
+    let last = more(json!([track("Last"), track("Song deleted"), unavailable]));
     let (yt, server) = mock(&[&first, &middle, &last]).await;
     let mut page = yt.get_playlist_page("OLA1").await.unwrap();
     assert!(page.next_page().await.unwrap());
     assert_eq!(page.items[0].title.as_deref(), Some("Last"));
+    assert_eq!(page.items[1].title.as_deref(), Some("Song deleted"));
+    assert_eq!(page.items[1].video_id.as_deref(), Some("v"));
+    assert_eq!(page.items[2].is_available, Some(false));
     assert!(!page.has_next());
     let calls = server.await.unwrap();
     assert_eq!(calls[1].1["continuation"], "one");

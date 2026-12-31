@@ -193,6 +193,20 @@ pub(crate) fn labels(language: &str) -> Result<&'static Labels> {
         .ok_or(Error::Invalid("language"))
 }
 
+// Short spoken-audio cards may only have a localized seconds label in the subtitle.
+pub(crate) fn seconds_label(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let end = value.find(|c: char| !c.is_ascii_digit())?;
+    let unit = value[end..].trim().trim_end_matches('.');
+    match unit {
+        "s" | "sec" | "secs" | "seg" | "Sek" | "sn" | "с" | "сек" | "ث" | "ثانية" | "ثوان"
+        | "ثوانٍ" | "सेकंड" | "सेकेंड" | "سیکنڈ" | "秒" | "초" => {
+            value[..end].parse().ok()
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn album_kind(label: &str) -> AlbumKind {
     match label.trim().to_lowercase().as_str() {
         "single" | "сингл" => AlbumKind::Single,
