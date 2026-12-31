@@ -7,7 +7,7 @@
 
 use crate::{
     Error, Pager, Result, Section, YTMusic,
-    content::{browse, list, mixed},
+    content::{browse, list, mixed, text},
     page::{Page, contents, section_list},
 };
 use serde_json::{Value, json};
@@ -27,14 +27,7 @@ pub struct HomeFilter {
 
 fn home_filter(row: &Value) -> Option<HomeFilter> {
     let chip = row.get("chipCloudChipRenderer")?;
-    let text = &chip["text"];
-    let title = match text["simpleText"].as_str() {
-        Some(label) => label.to_owned(),
-        None => list(&text["runs"])
-            .iter()
-            .filter_map(|r| r["text"].as_str())
-            .collect(),
-    };
+    let title = text(&chip["text"])?;
     let selected = chip["isSelected"] == true;
     let endpoint = browse(chip);
     let field = |key: &str| {
@@ -45,7 +38,7 @@ fn home_filter(row: &Value) -> Option<HomeFilter> {
     };
     let browse_id = field("browseId");
     let params = field("params");
-    if title.trim().is_empty() || (!selected && browse_id.is_none() && params.is_none()) {
+    if !selected && browse_id.is_none() && params.is_none() {
         return None;
     }
     Some(HomeFilter {

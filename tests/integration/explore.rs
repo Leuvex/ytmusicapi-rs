@@ -545,3 +545,21 @@ async fn charts_use_headings_before_position_or_country() {
     assert!(data.videos.is_empty());
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn selective_decoder_reads_escaped_keys_and_skips_tracking_subtrees() {
+    let page = release_grid(
+        json!([{"musicTwoRowItemRenderer":{
+            "title":{"runs":[{"text":"Clip"}]},
+            "navigationEndpoint":{"watchEndpoint":{"videoId":"track"}},
+            "trackingParams":{"videoId":"wrong"}
+        }}]),
+        None,
+    )
+    .replace("\"videoId\"", r#""video\u0049d""#)
+    .replace("\"trackingParams\"", r#""tracking\u0050arams""#);
+    let (yt, server) = mock(&[&page]).await;
+    let clips = yt.get_new_videos(None).await.unwrap();
+    assert_eq!(clips[0].video_id.as_deref(), Some("track"));
+    server.await.unwrap();
+}

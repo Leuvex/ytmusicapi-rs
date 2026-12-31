@@ -16,11 +16,18 @@ pub(crate) fn tab_content(tabs: &Value, fallback: usize) -> &Value {
     &selected.unwrap_or(&tabs[fallback]["tabRenderer"])["content"]
 }
 
-pub(crate) fn check_page_limit(loaded: usize) -> Result<()> {
+fn check_page_limit(loaded: usize) -> Result<()> {
     if loaded >= 1000 {
         return Err(Error::Format("pagination.limit"));
     }
     Ok(())
+}
+
+pub(crate) fn check_continuation(seen: &HashSet<String>, token: &str) -> Result<()> {
+    if seen.contains(token) {
+        return Err(Error::PaginationLoop);
+    }
+    check_page_limit(seen.len())
 }
 
 pub(crate) fn section_list(response: &Value) -> Result<&Value> {
@@ -134,9 +141,7 @@ impl Cursor {
         let Some(token) = self.token.as_deref() else {
             return Ok(Vec::new());
         };
-        if self.seen.contains(token) {
-            return Err(Error::PaginationLoop);
-        }
+        check_continuation(&self.seen, token)?;
         let (endpoint, key) = match self.kind {
             Page::Shelf | Page::Suggestions => ("browse", "musicShelfContinuation"),
             Page::Playlist | Page::PlaylistShelf => ("browse", "musicPlaylistShelfContinuation"),
@@ -301,7 +306,6 @@ impl YTMusic {
     ) -> Result<()> {
         let mut cursor = Cursor::new(kind, token);
         while items.len() < limit && cursor.token.is_some() {
-            check_page_limit(cursor.seen.len())?;
             items.extend(cursor.load(self, body, &parse).await?);
         }
         Ok(())

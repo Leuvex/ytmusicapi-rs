@@ -7,7 +7,11 @@
 
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use std::fmt;
+use std::{borrow::Cow, fmt};
+
+// Borrow unescaped keys until we know that the field will be kept.
+#[derive(serde::Deserialize)]
+struct Key<'a>(#[serde(borrow)] Cow<'a, str>);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Read {
@@ -68,8 +72,8 @@ impl<'de> Visitor<'de> for Read {
     }
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
         let mut obj = Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let mode = match (self, key.as_str()) {
+        while let Some(Key(key)) = map.next_key()? {
+            let mode = match (self, key.as_ref()) {
                 // Retain only the two sign-out signals used by auth::check_login.
                 (
                     Self::Login,
@@ -150,7 +154,7 @@ impl<'de> Visitor<'de> for Read {
                 }
                 _ => self,
             };
-            obj.insert(key, map.next_value_seed(mode)?);
+            obj.insert(key.into_owned(), map.next_value_seed(mode)?);
         }
         Ok(Value::Object(obj))
     }

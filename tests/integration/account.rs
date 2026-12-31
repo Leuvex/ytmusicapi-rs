@@ -1108,3 +1108,21 @@ async fn short_library_keeps_the_selected_tab_and_stops_after_confirmation() {
     );
     assert_eq!(server.await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn account_switcher_preserves_service_order_across_named_sections() {
+    let page = r#"{"actions":[{
+        "z":{"accountItem":{"accountName":{"simpleText":"First"},"onBehalfOfParameter":"page1"}},
+        "a":{"accountItem":{"accountName":{"simpleText":"Second"},"onBehalfOfParameter":"page2"}}
+    }]}"#;
+    let (yt, server) = signed(&[page]).await;
+    let accounts = yt.get_accounts().await.unwrap();
+    assert_eq!(
+        accounts
+            .iter()
+            .map(|a| a.account_name.as_str())
+            .collect::<Vec<_>>(),
+        ["First", "Second"]
+    );
+    server.await.unwrap();
+}

@@ -219,10 +219,10 @@ impl YTMusic {
             let Some(next) = next.filter(|_| results.len() < limit) else {
                 break;
             };
-            crate::page::check_page_limit(seen.len())?;
-            if !seen.insert(next.clone()) {
-                return Err(Error::PaginationLoop);
+            if let Some(used) = token {
+                seen.insert(used);
             }
+            crate::page::check_continuation(&seen, &next)?;
             token = Some(next);
         }
         Ok(results)
