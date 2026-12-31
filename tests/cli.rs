@@ -15,14 +15,15 @@ const CLI: &str = env!("CARGO_BIN_EXE_ytmusicapi");
 #[test]
 fn cli_creates_a_private_session_and_keeps_it_on_invalid_input() {
     let dir = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
+    // APFS requires valid UTF-8 filenames.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     let path = {
         use std::os::unix::ffi::OsStrExt;
         dir.path()
             .join(std::ffi::OsStr::from_bytes(b"session-\xff"))
     };
-    #[cfg(not(unix))]
-    let path = dir.path().join("session");
+    #[cfg(any(not(unix), target_vendor = "apple"))]
+    let path = dir.path().join("session-音楽");
     let command = |input: &[u8]| {
         let mut child = Command::new(CLI)
             .arg("browser")
