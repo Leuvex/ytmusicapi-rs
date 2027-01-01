@@ -8,7 +8,7 @@
 use crate::{
     Error, Pager, Result, YTMusic,
     content::{TrackList, text, track_list},
-    page::{Page, Pending, checked_next_token, contents, section_list},
+    page::{Page, Pending, checked_rows, contents, section_list},
 };
 use crate::{Feedback, SongDetails, Track, WriteStatus};
 
@@ -28,18 +28,17 @@ fn history_groups(
     for group in rows {
         let shelf = &group["musicShelfRenderer"];
         let label = text(&shelf["title"]);
-        let group = played_tracks(contents(shelf)?, &label)?;
+        let (rows, next) = checked_rows(shelf, contents(shelf)?)?;
+        let group = played_tracks(rows, &label)?;
         if let Some(previous) = extra.last_mut() {
             previous.after.extend(group);
         } else {
             tracks.extend(group);
         }
-        if let Some(token) = checked_next_token(shelf)? {
-            extra.push(Pending::new(
-                Page::HistoryShelf,
-                token.to_owned(),
-                move |rows, _| played_tracks(rows, &label),
-            ));
+        if let Some(token) = next {
+            extra.push(Pending::new(Page::HistoryShelf, token, move |rows, _| {
+                played_tracks(rows, &label)
+            }));
         }
     }
     Ok(tracks)
@@ -61,14 +60,11 @@ impl YTMusic {
         let data = self.browse_tracks(&body, None).await?;
         let section = section_list(&data)?;
         let mut extra = Vec::new();
-        let tracks = history_groups(contents(section)?, &mut extra)?;
+        let (rows, next) = checked_rows(section, contents(section)?)?;
+        let tracks = history_groups(rows, &mut extra)?;
         let mut page = Pager::new(self, body, tracks);
-        if let Some(token) = checked_next_token(section)? {
-            extra.push(Pending::new(
-                Page::History,
-                token.to_owned(),
-                history_groups,
-            ));
+        if let Some(token) = next {
+            extra.push(Pending::new(Page::History, token, history_groups));
         }
         page.pending.extend(extra);
         Ok(page)

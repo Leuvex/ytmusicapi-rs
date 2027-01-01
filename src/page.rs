@@ -57,7 +57,7 @@ pub(crate) enum Page {
     HistoryShelf,
     SavedSongs,
     Search,
-    Playlist,
+    Carousel,
     Grid,
     Shelf,
     Suggestions,
@@ -95,33 +95,127 @@ fn token_for<'a>(page: &'a Value, key: &str) -> Option<&'a str> {
         })
 }
 
-impl Page {
-    pub(crate) fn with_inline_token(self, page: &Value, rows: &[Value]) -> (Self, Option<String>) {
-        if let Some(token) = playlist_token(rows) {
-            return (Self::Playlist, Some(token.to_owned()));
+// The token location controls the request, not the shape of the next response.
+pub(crate) struct Continuation {
+    pub(crate) token: String,
+    inline: bool,
+}
+
+impl Continuation {
+    fn query(token: &str) -> Self {
+        Self {
+            token: token.to_owned(),
+            inline: false,
         }
-        let token = self.token(page);
-        (self, token)
     }
 
-    pub(crate) fn token(&self, page: &Value) -> Option<String> {
+    pub(crate) async fn load(
+        &self,
+        client: &YTMusic,
+        endpoint: &str,
+        body: &Value,
+        tracks: bool,
+    ) -> Result<Value> {
+        let inline;
+        let (body, token) = if self.inline {
+            inline = json!({"continuation":self.token});
+            (&inline, None)
+        } else {
+            (body, Some(self.token.as_str()))
+        };
+        if tracks {
+            client.browse_tracks(body, token).await
+        } else {
+            client.post(endpoint, body, token).await
+        }
+    }
+}
+
+// Keep control rows out of history groups, occurrence matching and deletion checks.
+pub(crate) fn checked_rows<'a>(
+    page: &Value,
+    rows: &'a [Value],
+) -> Result<(&'a [Value], Option<Continuation>)> {
+    let next = checked_next_token(page)?;
+    let Some(index) = rows
+        .iter()
+        .position(|r| r.get("continuationItemRenderer").is_some())
+    else {
+        return Ok((rows, next.map(Continuation::query)));
+    };
+    if index + 1 != rows.len()
+        || next.is_some()
+        || rows[index].get(crate::content::ROW).is_some()
+        || rows[index].get(crate::content::TILE).is_some()
+    {
+        return Err(Error::Format("pagination.continuation"));
+    }
+    let token = playlist_token(rows).ok_or(Error::Format("pagination.continuation"))?;
+    Ok((
+        &rows[..index],
+        Some(Continuation {
+            token: token.to_owned(),
+            inline: true,
+        }),
+    ))
+}
+
+pub(crate) fn continuation_rows<'a>(
+    response: &'a Value,
+    key: &str,
+) -> Result<(&'a [Value], Option<Continuation>)> {
+    let mut actions = crate::content::list(&response["onResponseReceivedActions"])
+        .iter()
+        .filter_map(|action| action.get("appendContinuationItemsAction"));
+    let pages = &response["continuationContents"];
+    if pages.as_object().is_some_and(|pages| pages.len() > 1) {
+        return Err(Error::Format("continuation.items"));
+    }
+    let (page, rows) = if let Some(action) = actions.next() {
+        if actions.next().is_some() || pages.as_object().is_some_and(|p| !p.is_empty()) {
+            return Err(Error::Format("continuation.items"));
+        }
+        (action, &action["continuationItems"])
+    } else {
+        let page = if key == "musicCarouselShelfContinuation" {
+            pages
+                .get(key)
+                .or_else(|| pages.get("gridContinuation"))
+                .unwrap_or(&pages["musicShelfContinuation"])
+        } else {
+            &pages[key]
+        };
+        let rows = match (page.get("contents"), page.get("items")) {
+            (Some(rows), None) | (None, Some(rows)) => rows,
+            _ => return Err(Error::Format("continuation.items")),
+        };
+        (page, rows)
+    };
+    checked_rows(
+        page,
+        rows.as_array().ok_or(Error::Format("continuation.items"))?,
+    )
+}
+
+impl Page {
+    pub(crate) fn token(&self, page: &Value) -> Option<Continuation> {
         if matches!(self, Self::Suggestions) {
             return token_for(page, "reloadContinuationData")
                 .or_else(|| next_token(page))
-                .map(str::to_owned);
+                .map(Continuation::query);
         }
         if matches!(self, Self::Radio) {
             return token_for(page, "nextRadioContinuationData")
                 .or_else(|| next_token(page))
                 .or_else(|| playlist_token(crate::content::list(&page["contents"])))
-                .map(str::to_owned);
+                .map(Continuation::query);
         }
         let key = if matches!(self, Self::Queue { radio: true }) {
             "nextRadioContinuationData"
         } else {
             "nextContinuationData"
         };
-        token_for(page, key).map(str::to_owned)
+        token_for(page, key).map(Continuation::query)
     }
 }
 
@@ -141,12 +235,12 @@ pub(crate) fn playlist_token(rows: &[Value]) -> Option<&str> {
 
 struct Cursor {
     kind: Page,
-    token: Option<String>,
+    token: Option<Continuation>,
     seen: HashSet<String>,
 }
 
 impl Cursor {
-    fn new(kind: Page, token: Option<String>) -> Self {
+    fn new(kind: Page, token: Option<Continuation>) -> Self {
         Self {
             kind,
             token,
@@ -160,16 +254,17 @@ impl Cursor {
         body: &Value,
         parse: impl FnOnce(&[Value]) -> Result<Vec<T>>,
     ) -> Result<Vec<T>> {
-        let Some(token) = self.token.as_deref() else {
+        let Some(next) = &self.token else {
             return Ok(Vec::new());
         };
-        check_continuation(&self.seen, token, client.page_limit)?;
+        check_continuation(&self.seen, &next.token, client.page_limit)?;
         let (endpoint, key) = match self.kind {
             Page::Shelf | Page::Suggestions | Page::HistoryShelf | Page::SavedSongs => {
                 ("browse", "musicShelfContinuation")
             }
-            Page::Playlist | Page::PlaylistShelf => ("browse", "musicPlaylistShelfContinuation"),
+            Page::PlaylistShelf => ("browse", "musicPlaylistShelfContinuation"),
             Page::Queue { .. } | Page::Radio => ("next", "playlistPanelContinuation"),
+            Page::Carousel => ("browse", "musicCarouselShelfContinuation"),
             Page::Grid => ("browse", "gridContinuation"),
             Page::Home | Page::History => ("browse", "sectionListContinuation"),
             Page::Search => ("search", "musicShelfContinuation"),
@@ -178,28 +273,23 @@ impl Cursor {
             self.kind,
             Page::History | Page::HistoryShelf | Page::SavedSongs
         );
-        // A trailing continuation item uses a body token; a shelf token goes in the URL.
-        let response = if matches!(self.kind, Page::Playlist) {
-            client
-                .post(endpoint, &json!({"continuation":token}), None)
-                .await?
-        } else if tracks {
-            client.browse_tracks(body, Some(token)).await?
-        } else {
-            client.post(endpoint, body, Some(token)).await?
-        };
-        let playlist = matches!(self.kind, Page::Playlist | Page::PlaylistShelf);
-        let (rows, kind, next) = if playlist
-            && let Some(rows) = crate::content::list(&response["onResponseReceivedActions"])
-                .iter()
-                .find_map(|action| {
-                    action["appendContinuationItemsAction"]["continuationItems"].as_array()
-                }) {
-            (
-                rows,
-                Page::Playlist,
-                playlist_token(rows).map(str::to_owned),
-            )
+        let response = next.load(client, endpoint, body, tracks).await?;
+        let (rows, next) = if tracks
+            || matches!(
+                self.kind,
+                Page::PlaylistShelf | Page::Grid | Page::Shelf | Page::Carousel
+            ) {
+            let key = if next.inline
+                && matches!(self.kind, Page::Grid | Page::Shelf)
+                && response["continuationContents"]
+                    .get("musicPlaylistShelfContinuation")
+                    .is_some()
+            {
+                "musicPlaylistShelfContinuation"
+            } else {
+                key
+            };
+            continuation_rows(&response, key)?
         } else {
             let page = &response["continuationContents"][key];
             let rows = page
@@ -207,25 +297,14 @@ impl Cursor {
                 .or_else(|| page.get("items"))
                 .and_then(Value::as_array)
                 .ok_or(Error::Format("continuation.items"))?;
-            let (kind, next) = if playlist {
-                checked_next_token(page)?;
-                Page::PlaylistShelf.with_inline_token(page, rows)
-            } else if tracks {
-                (self.kind, checked_next_token(page)?.map(str::to_owned))
-            } else if matches!(self.kind, Page::Grid | Page::Shelf) {
-                self.kind.with_inline_token(page, rows)
-            } else {
-                (self.kind, self.kind.token(page))
-            };
-            (rows, kind, next)
+            (rows.as_slice(), self.kind.token(page))
         };
         let items = parse(rows)?;
         // Commit only after decoding succeeds so a failed or cancelled read can be retried.
         if let Some(used) = self.token.take() {
-            self.seen.insert(used);
+            self.seen.insert(used.token);
         }
         // Empty pages can advance or loop just like nonempty pages.
-        self.kind = kind;
         self.token = next;
         Ok(items)
     }
@@ -243,7 +322,7 @@ pub(crate) struct Pending<T> {
 impl<T> Pending<T> {
     pub(crate) fn new(
         kind: Page,
-        token: String,
+        token: Continuation,
         parse: impl FnMut(&[Value], &mut Vec<Self>) -> Result<Vec<T>> + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -301,7 +380,7 @@ impl<'a, T> Pager<'a, T> {
     pub(crate) fn follow(
         &mut self,
         kind: Page,
-        token: Option<String>,
+        token: Option<Continuation>,
         mut parse: impl FnMut(&[Value]) -> Result<Vec<T>> + Send + Sync + 'static,
     ) {
         if let Some(token) = token {
@@ -444,7 +523,7 @@ impl YTMusic {
         &self,
         kind: Page,
         body: &Value,
-        token: Option<String>,
+        token: Option<Continuation>,
         items: &mut Vec<T>,
         limit: usize,
         parse: impl Fn(&[Value]) -> Result<Vec<T>>,

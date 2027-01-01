@@ -8,7 +8,11 @@
 use super::artists::artist_albums;
 use super::{ReadReport, Reading};
 use crate::{Album, Artist, Feedback, Playlist, PodcastSummary, Track, cards::parse};
-use crate::{Error, Pager, Result, YTMusic, content::*, page::checked_next_token};
+use crate::{
+    Error, Pager, Result, YTMusic,
+    content::*,
+    page::{Continuation, checked_next_token, checked_rows, continuation_rows},
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -122,17 +126,13 @@ impl YTMusic {
         let (rows, token) = Songs.page(&data, true)?;
         let mut previous = Boundary::capture(rows);
         let mut page = Pager::new(self, body, track_list(rows, TrackList::Regular)?);
-        page.follow(
-            crate::page::Page::SavedSongs,
-            token.map(str::to_owned),
-            move |rows| {
-                let tracks = track_list(previous.trim(rows), TrackList::Regular)?;
-                if !rows.is_empty() {
-                    previous = Boundary::capture(rows);
-                }
-                Ok(tracks)
-            },
-        );
+        page.follow(crate::page::Page::SavedSongs, token, move |rows| {
+            let tracks = track_list(previous.trim(rows), TrackList::Regular)?;
+            if !rows.is_empty() {
+                previous = Boundary::capture(rows);
+            }
+            Ok(tracks)
+        });
         Ok(page)
     }
     /// Lists owned and saved playlists. Pass `None` to load all pages. Fetch tracks separately
@@ -318,7 +318,7 @@ impl YTMusic {
         let mut boundary = Boundary::default();
         let mut results = Vec::new();
         let mut seen = HashSet::new();
-        let mut token = None;
+        let mut token: Option<Continuation> = None;
         loop {
             let mut best = None;
             // Local policy: check for a typical 25-song page and cap short-page reads at four.
@@ -329,10 +329,13 @@ impl YTMusic {
             };
             let mut previous = None;
             for _ in 0..4 {
-                let data = if matches!(kind, Songs) {
-                    self.browse_tracks(&body, token.as_deref()).await?
-                } else {
-                    self.post("browse", &body, token.as_deref()).await?
+                let data = match &token {
+                    Some(next) => {
+                        next.load(self, "browse", &body, matches!(kind, Songs))
+                            .await?
+                    }
+                    None if matches!(kind, Songs) => self.browse_tracks(&body, None).await?,
+                    None => self.post("browse", &body, None).await?,
                 };
                 let (rows, next) = kind.page(&data, token.is_none())?;
                 let items = read(if matches!(kind, Songs) {
@@ -341,16 +344,17 @@ impl YTMusic {
                     rows
                 })?;
                 let complete = items.len() >= required;
+                let last_page = next.is_none();
                 if best
                     .as_ref()
                     .is_none_or(|(v, _, _): &(Vec<T>, _, _)| items.len() > v.len())
                 {
                     let tail = (matches!(kind, Songs) && !rows.is_empty())
                         .then(|| Boundary::capture(rows));
-                    best = Some((items, next.map(str::to_owned), tail));
+                    best = Some((items, next, tail));
                 }
                 if complete
-                    || (next.is_none()
+                    || (last_page
                         && previous.as_ref().is_some_and(|prior| {
                             kind.page(prior, token.is_none())
                                 .is_ok_and(|(last, _)| last == rows)
@@ -358,7 +362,7 @@ impl YTMusic {
                 {
                     break;
                 }
-                previous = next.is_none().then_some(data);
+                previous = last_page.then_some(data);
             }
             let (items, next, tail) = best.ok_or(Error::Format("library page"))?;
             if let Some(tail) = tail {
@@ -369,9 +373,9 @@ impl YTMusic {
                 break;
             };
             if let Some(used) = token {
-                seen.insert(used);
+                seen.insert(used.token);
             }
-            crate::page::check_continuation(&seen, &next, self.page_limit)?;
+            crate::page::check_continuation(&seen, &next.token, self.page_limit)?;
             token = Some(next);
         }
         Ok(results)
@@ -400,7 +404,7 @@ impl Collection {
         matches!(self, VerifyUploadTracks | VerifyUploadAlbums)
     }
 
-    fn page(self, data: &Value, first: bool) -> Result<(&[Value], Option<&str>)> {
+    fn page(self, data: &Value, first: bool) -> Result<(&[Value], Option<Continuation>)> {
         let grid = matches!(self, Playlists | Albums | Podcasts | VerifyUploadAlbums);
         let shelf = if first {
             let tabs = &data["contents"]["singleColumnBrowseResultsRenderer"]["tabs"];
@@ -426,9 +430,21 @@ impl Collection {
             let mut unknown = false;
             for row in rows {
                 let group = match row.get("itemSectionRenderer") {
-                    Some(group) => crate::page::contents(group)?,
+                    Some(group) => {
+                        if self.verifying() && checked_next_token(group)?.is_some() {
+                            return Err(Error::Format("library.sections"));
+                        }
+                        crate::page::contents(group)?
+                    }
                     None => std::slice::from_ref(row),
                 };
+                if self.verifying()
+                    && group
+                        .iter()
+                        .any(|r| r.get("continuationItemRenderer").is_some())
+                {
+                    return Err(Error::Format("library.sections"));
+                }
                 let mut candidates = group.iter().filter_map(|entry| entry.get(key));
                 if let Some(candidate) = candidates.next() {
                     if self.verifying() && (shelf.is_some() || candidates.next().is_some()) {
@@ -450,17 +466,21 @@ impl Collection {
                 None => return Ok((&[], None)),
             }
         } else {
-            &data["continuationContents"][if grid {
-                "gridContinuation"
-            } else {
-                "musicShelfContinuation"
-            }]
+            return continuation_rows(
+                data,
+                if grid {
+                    "gridContinuation"
+                } else {
+                    "musicShelfContinuation"
+                },
+            );
         };
-        let mut rows = shelf[if grid { "items" } else { "contents" }]
+        let rows = shelf[if grid { "items" } else { "contents" }]
             .as_array()
             .ok_or(Error::Format("library.items"))?
             .as_slice();
-        if first && let Some((head, tail)) = rows.split_first() {
+        let (mut rows, token) = checked_rows(shelf, rows)?;
+        if let Some((head, tail)) = rows.split_first() {
             let skip = match self {
                 // The create button is optional. A real card can be first.
                 Playlists => {
@@ -477,7 +497,7 @@ impl Collection {
                 rows = tail;
             }
         }
-        Ok((rows, checked_next_token(shelf)?))
+        Ok((rows, token))
     }
 }
 

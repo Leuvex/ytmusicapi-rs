@@ -64,10 +64,10 @@ impl YTMusic {
                 .map(|item| crate::cards::parse(parse(item)?, "profile.item"))
                 .collect::<Result<Vec<T>>>()
         };
+        let (rows, token) = crate::page::checked_rows(grid, rows)?;
         let mut items = read(rows)?;
-        let (kind, token) = Page::Grid.with_inline_token(grid, rows);
         drop(response);
-        self.extend(kind, &body, token, &mut items, usize::MAX, read)
+        self.extend(Page::Grid, &body, token, &mut items, usize::MAX, read)
             .await?;
         Ok(items)
     }

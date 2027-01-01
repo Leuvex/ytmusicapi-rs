@@ -158,6 +158,8 @@ async fn collaborative_playlist_keeps_avatars_votes_and_the_album_after_the_cont
             "musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":name}]}}
         }));
     }
+    item["flexColumns"][2]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]["navigationEndpoint"] =
+        json!({"browseEndpoint":{"browseId":"UCcontributor"}});
     item["engagementBar"] = json!({"engagementBarViewModel":{"actions":[
         {"votingViewModel":{"initialState":{"votes":3,"status":"UPVOTED"}}}
     ]}});

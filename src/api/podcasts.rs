@@ -85,10 +85,10 @@ impl YTMusic {
         limit: Option<usize>,
     ) -> Result<Vec<Value>> {
         let rows = contents(shelf)?;
+        let (rows, token) = crate::page::checked_rows(shelf, rows)?;
         let mut results = episodes(rows)?;
-        let (kind, token) = Page::Shelf.with_inline_token(shelf, rows);
         self.extend(
-            kind,
+            Page::Shelf,
             body,
             token,
             &mut results,
@@ -169,10 +169,17 @@ impl YTMusic {
             } else {
                 contents(shelf)?
             };
+            let (rows, token) = crate::page::checked_rows(shelf, rows)?;
             let mut items = saved_rows(rows)?;
-            let (kind, token) = Page::PlaylistShelf.with_inline_token(shelf, rows);
-            self.extend(kind, &body, token, &mut items, usize::MAX, saved_rows)
-                .await?;
+            self.extend(
+                Page::PlaylistShelf,
+                &body,
+                token,
+                &mut items,
+                usize::MAX,
+                saved_rows,
+            )
+            .await?;
             out["episodes"] = Value::Array(items);
             if edit.is_null() {
                 out["privacy"] = Value::Null;

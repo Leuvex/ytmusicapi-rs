@@ -110,10 +110,9 @@ impl YTMusic {
         {
             return Ok(Vec::new());
         }
-        let rows = contents(shelf)?;
+        let (rows, token) = crate::page::checked_rows(shelf, contents(shelf)?)?;
         let parse = |rows: &[Value]| track_list(rows, TrackList::Regular);
         let mut tracks = parse(rows)?;
-        let (kind, token) = kind.with_inline_token(shelf, rows);
         drop(response);
         self.extend(
             kind,
@@ -139,7 +138,7 @@ impl YTMusic {
     ) -> Result<Vec<Album>> {
         check_id(channel_id, "channel ID")?;
         let body = json!({"browseId":channel_id,"params":params});
-        let (mut albums, token) = {
+        let (mut albums, kind, token) = {
             let response = self.post("browse", &body, None).await?;
             let section = section_list(&response)?;
             let sorted;
@@ -169,16 +168,23 @@ impl YTMusic {
                 section
             };
             let first = &page["contents"][0];
-            let grid = &first["gridRenderer"];
-            let rows = grid
-                .get("items")
-                .or_else(|| first["musicCarouselShelfRenderer"].get("contents"))
-                .and_then(Value::as_array)
+            let (kind, shelf, key) = if let Some(grid) = first.get("gridRenderer") {
+                (Page::Grid, grid, "items")
+            } else {
+                (
+                    Page::Carousel,
+                    &first["musicCarouselShelfRenderer"],
+                    "contents",
+                )
+            };
+            let rows = shelf[key]
+                .as_array()
                 .ok_or(Error::Format("artist.albums"))?;
-            (artist_albums(rows)?, Page::Grid.token(grid))
+            let (rows, token) = crate::page::checked_rows(shelf, rows)?;
+            (artist_albums(rows)?, kind, token)
         };
         self.extend(
-            Page::Grid,
+            kind,
             &body,
             token,
             &mut albums,

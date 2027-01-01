@@ -162,7 +162,16 @@ impl YTMusic {
         if strict && result.playlist_id.as_deref() != Some(id) {
             return Err(Error::Format("playlist.incomplete"));
         }
-        crate::page::checked_next_token(shelf)?;
+        let rows = if shelf.is_object()
+            && shelf.get("contents").is_none()
+            && (result.track_count == Some(0)
+                || (result.track_count.is_none() && matches!(reading, Reading::Normal)))
+        {
+            &[][..]
+        } else {
+            contents(shelf)?
+        };
+        let (rows, token) = crate::page::checked_rows(shelf, rows)?;
         if !audio && (options.related || options.suggestions_limit > 0) {
             let extras = match crate::page::checked_next_token(section) {
                 Ok(Some(token)) => self.extras(&mut result, &body, options, token).await,
@@ -173,33 +182,15 @@ impl YTMusic {
                 reading.extras_failed(error)?;
             }
         }
-        let rows = if shelf.is_object()
-            && shelf.get("contents").is_none()
-            && (result.track_count == Some(0)
-                || (result.track_count.is_none() && matches!(reading, Reading::Normal)))
-        {
-            &[][..]
-        } else {
-            contents(shelf)?
-        };
         let parse = move |rows: &[Value]| {
             let tracks = reading.rows(rows, |rows| track_list(rows, mode))?;
-            if !matches!(reading, Reading::Normal) {
-                let markers = rows
-                    .iter()
-                    .filter(|r| r.get("continuationItemRenderer").is_some())
-                    .count();
-                if (strict && rows.len() - markers != tracks.len())
-                    || markers != usize::from(crate::page::playlist_token(rows).is_some())
-                {
-                    return Err(Error::Format("playlist.incomplete"));
-                }
+            if strict && rows.len() != tracks.len() {
+                return Err(Error::Format("playlist.incomplete"));
             }
             Ok(tracks)
         };
         let mut tracks = Pager::new(self, body, parse(rows)?);
-        let (kind, token) = Page::PlaylistShelf.with_inline_token(shelf, rows);
-        tracks.follow(kind, token, parse);
+        tracks.follow(Page::PlaylistShelf, token, parse);
         drop(response);
         // The first page does not count toward the track limit.
         let limit = tracks

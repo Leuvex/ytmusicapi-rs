@@ -198,11 +198,14 @@ impl YTMusic {
             if out.len() >= limit.unwrap_or(usize::MAX) {
                 break;
             }
-            let (_, next) = crate::page::Page::Grid.with_inline_token(grid, items);
-            let Some(next) = next else { break };
-            crate::page::check_continuation(&seen, &next, self.page_limit)?;
+            let Some(next) =
+                crate::page::playlist_token(items).or_else(|| crate::page::next_token(grid))
+            else {
+                break;
+            };
+            crate::page::check_continuation(&seen, next, self.page_limit)?;
             body = json!({"continuation":next});
-            seen.insert(next);
+            seen.insert(next.to_owned());
         }
         Ok(out)
     }

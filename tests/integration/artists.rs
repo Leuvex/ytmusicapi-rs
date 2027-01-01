@@ -343,3 +343,38 @@ async fn localized_channel_sections_accept_space_variants_and_korean_titles() {
         server.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn artist_albums_follow_carousels_and_inline_grids() {
+    let album = |id| json!({"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":id}}}});
+    let carousel = sections(json!([{"musicCarouselShelfRenderer":{
+        "contents":[album("MPRE1")],"continuations":[{"nextContinuationData":{"continuation":"A"}}]
+    }}]))
+    .to_string();
+    let second = json!({"continuationContents":{"musicCarouselShelfContinuation":{
+        "contents":[album("MPRE2"),more_rows("B")]
+    }}})
+    .to_string();
+    let grid =
+        sections(json!([{"gridRenderer":{"items":[album("MPRE1"),more_rows("B")]}}])).to_string();
+    let last = appended(json!([album("MPRE3")]));
+    let (yt, server) = mock(&[&carousel, &second, &last, &grid, &last, &carousel]).await;
+    for (limit, expected) in [
+        (None, vec!["MPRE1", "MPRE2", "MPRE3"]),
+        (None, vec!["MPRE1", "MPRE3"]),
+        (Some(1), vec!["MPRE1"]),
+    ] {
+        let albums = yt.get_artist_albums("UC1", "p", limit, None).await.unwrap();
+        assert_eq!(
+            albums
+                .iter()
+                .filter_map(|a| a.browse_id.as_deref())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    let calls = server.await.unwrap();
+    assert!(calls[1].0.ends_with("continuation=A"));
+    assert_eq!(calls[2].1["continuation"], "B");
+    assert_eq!(calls[4].1["continuation"], "B");
+}

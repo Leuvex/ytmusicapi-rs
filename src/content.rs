@@ -841,6 +841,16 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
                 Some("MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK") => release = Some(i),
                 Some("MUSIC_PAGE_TYPE_USER_CHANNEL") => channel = Some(i),
                 Some("MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE") => name = Some(i),
+                None if is_album(run) => {
+                    release.get_or_insert(i);
+                }
+                None if browse_id(run)
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("UC") || id.starts_with("MPLA"))
+                    && !(format == TrackList::Collaborative && i == 2) =>
+                {
+                    artist.get_or_insert(i);
+                }
                 None if run.get("navigationEndpoint").is_none() => {
                     if let Some(s) = run["text"].as_str() {
                         if let Some(seconds) = duration(s) {

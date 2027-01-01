@@ -110,11 +110,11 @@ impl YTMusic {
                 .filter_map(card)
                 .collect::<Vec<_>>())
         };
+        let (rows, token) = crate::page::checked_rows(grid, rows)?;
         let mut items = parse(rows)?;
-        let (kind, token) = Page::Grid.with_inline_token(grid, rows);
         drop(data);
         self.extend(
-            kind,
+            Page::Grid,
             &body,
             token,
             &mut items,

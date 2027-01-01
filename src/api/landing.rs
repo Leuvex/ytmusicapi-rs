@@ -169,8 +169,8 @@ impl YTMusic {
                 let rows = shelf[key]
                     .as_array()
                     .ok_or(Error::Format("library.items"))?;
+                let (rows, token) = crate::page::checked_rows(shelf, rows)?;
                 pager.items.extend(mode.rows(rows, cards)?);
-                let (kind, token) = kind.with_inline_token(shelf, rows);
                 let mode = mode.clone();
                 pager.follow(kind, token, move |rows| mode.rows(rows, cards));
             }

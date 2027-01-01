@@ -89,6 +89,14 @@ pub fn sections(rows: Value) -> Value {
     }}}]}}})
 }
 
+pub fn more_rows(token: &str) -> Value {
+    json!({"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":token}}}})
+}
+
+pub fn appended(rows: Value) -> String {
+    json!({"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":rows}}]}).to_string()
+}
+
 pub fn track(name: &str) -> Value {
     json!({"musicResponsiveListItemRenderer":{"flexColumns":[
         {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":name,"navigationEndpoint":{"watchEndpoint":{"videoId":"v"}}}]}}}

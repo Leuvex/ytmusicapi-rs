@@ -51,14 +51,14 @@ Add the crates.io package and Tokio to your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-ytmusic-client = "1.4.1"
+ytmusic-client = "1.4.2"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
 To use the Git tag instead, replace the `ytmusic-client` line with:
 
 ```toml
-ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.4.1" }
+ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.4.2" }
 ```
 
 For a local checkout next to your app, use `ytmusic-client = { path = "../ytmusicapi-rs" }`.

@@ -1425,3 +1425,173 @@ async fn saved_song_stream_releases_previous_pages() {
     assert_eq!(count, 20_000);
     assert_eq!(server.await.unwrap().len(), 1002);
 }
+
+#[tokio::test]
+async fn track_lists_keep_linked_credits_without_page_types() {
+    let mut song = track("Title");
+    let columns = song["musicResponsiveListItemRenderer"]["flexColumns"]
+        .as_array_mut()
+        .unwrap();
+    for (name, id) in [("Album", "MPRE1"), ("Artist", "UC1"), ("Other", "VL1")] {
+        columns.push(
+            json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
+                {"text":name,"navigationEndpoint":{"browseEndpoint":{"browseId":id}}}
+            ]}}}),
+        );
+    }
+    let mut typed = song.clone();
+    typed["musicResponsiveListItemRenderer"]["flexColumns"].as_array_mut().unwrap().push(
+        json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
+            {"text":"Main","navigationEndpoint":{"browseEndpoint":{"browseId":"UC2",
+                "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}
+            }}}
+        ]}}})
+    );
+    let rows = json!([song, typed]);
+    let playlist = json!({"contents":{"twoColumnBrowseResultsRenderer":{"secondaryContents":{
+        "sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":rows}}]}
+    }}}})
+    .to_string();
+    let page = song_page(true, rows, None);
+    let mut artist = ArtistPage::default();
+    artist.songs.browse_id = Some("VLsongs".into());
+    let (yt, server) = signed(&[&playlist, &page, &page, &page]).await;
+    for tracks in [
+        yt.get_playlist("OLA1", Default::default())
+            .await
+            .unwrap()
+            .tracks,
+        yt.get_library_songs(None, false, None).await.unwrap(),
+        yt.get_history().await.unwrap(),
+        yt.get_artist_songs(&artist, None).await.unwrap(),
+    ] {
+        assert_eq!(tracks[0].video_id.as_deref(), Some("v"));
+        assert_eq!(tracks[0].artists[0].id.as_deref(), Some("UC1"));
+        assert_eq!(
+            tracks[0].album.as_ref().unwrap().id.as_deref(),
+            Some("MPRE1")
+        );
+        assert_eq!(tracks[1].artists[0].id.as_deref(), Some("UC2"));
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn library_follows_marker_only_grids_and_checks_inline_tokens() {
+    let grid = sections(json!([{"gridRenderer":{"items":[more_rows("first")]}}])).to_string();
+    let tile = json!({"musicTwoRowItemRenderer":{"title":{"simpleText":"List"},
+        "navigationEndpoint":{"watchEndpoint":{"playlistId":"one"}}}});
+    let next = appended(json!([tile, more_rows("more")]));
+    let end = json!({"continuationContents":{"gridContinuation":{"items":[tile]}}}).to_string();
+    let repeated = appended(json!([more_rows("first")]));
+    let broken = appended(json!([more_rows(""), tile]));
+    let (yt, server) = signed(&[&grid, &next, &end, &grid, &repeated, &grid, &broken]).await;
+    assert_eq!(yt.get_library_playlists(None).await.unwrap().len(), 2);
+    assert!(matches!(
+        yt.get_library_playlists(None).await,
+        Err(Error::PaginationLoop)
+    ));
+    assert!(matches!(
+        yt.get_library_playlists(None).await,
+        Err(Error::Format(_))
+    ));
+    let calls = server.await.unwrap();
+    assert_eq!(calls[1].1["continuation"], "first");
+    assert_eq!(calls[2].1["continuation"], "more");
+}
+
+#[tokio::test]
+async fn saved_songs_keep_boundary_ids_across_both_token_formats() {
+    let mut shared = track("shared");
+    shared["musicResponsiveListItemRenderer"]["playlistItemData"] =
+        json!({"videoId":"v","playlistSetVideoId":"occurrence"});
+    let first = song_page(true, json!([shared, more_rows("A")]), None);
+    let middle = song_page(false, json!([shared, track("second")]), Some("B"));
+    let last = appended(json!([track("third")]));
+    let (yt, server) = signed(&[&first, &middle, &last, &first, &middle, &last]).await;
+    let all = yt.get_library_songs(None, false, None).await.unwrap();
+    let mut pager = yt.get_library_songs_page(None).await.unwrap();
+    assert!(pager.has_next());
+    pager.load_all().await.unwrap();
+    for rows in [all, pager.items] {
+        assert_eq!(
+            rows.iter()
+                .filter_map(|r| r.title.as_deref())
+                .collect::<Vec<_>>(),
+            ["shared", "second", "third"]
+        );
+    }
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 6);
+    for chunk in calls.as_chunks::<3>().0 {
+        assert!(!chunk[1].0.contains("continuation="));
+        assert_eq!(chunk[1].1["continuation"], "A");
+        assert!(chunk[2].0.ends_with("continuation=B"));
+        assert_eq!(chunk[2].1["browseId"], "FEmusic_liked_videos");
+    }
+}
+
+#[tokio::test]
+async fn history_follows_inline_shelves_before_older_groups() {
+    let group = |day, rows: Value| json!({"musicShelfRenderer":{"title":{"simpleText":day},"contents":rows}});
+    let first = sections(json!([
+        group("Today", json!([track("A"), more_rows("day")])),
+        group("Yesterday", json!([track("C")])),
+        more_rows("older")
+    ]))
+    .to_string();
+    let day = appended(json!([track("B")]));
+    let older = appended(json!([group("Last week", json!([track("D")]))]));
+    let (yt, server) = signed(&[&first, &day, &older]).await;
+    let rows = yt.get_history().await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.title.as_deref().unwrap(), r.played.as_deref().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("A", "Today"),
+            ("B", "Today"),
+            ("C", "Yesterday"),
+            ("D", "Last week")
+        ]
+    );
+    let calls = server.await.unwrap();
+    assert_eq!(calls[1].1["continuation"], "day");
+    assert_eq!(calls[2].1["continuation"], "older");
+}
+
+#[tokio::test]
+async fn upload_deletion_requires_an_unambiguous_complete_collection() {
+    let album = "FEmusic_library_privately_owned_release_detailalbum";
+    let grid = json!({"gridRenderer":{"items":[]}});
+    let outside =
+        sections(json!([{"musicShelfRenderer":{"contents":[]}}, more_rows("outer")])).to_string();
+    let nested = sections(json!([{"itemSectionRenderer":{"contents":[grid,more_rows("outer")]}}]))
+        .to_string();
+    let first = sections(json!([{"gridRenderer":{"items":[more_rows("albums")]}}])).to_string();
+    let found = appended(
+        json!([{"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":album}}}}]),
+    );
+    let broken = appended(json!([more_rows(" ")]));
+    let ambiguous = json!({"continuationContents":{"gridContinuation":{"items":[]}},
+        "onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[]}}]})
+    .to_string();
+    let (yt, server) = signed(&[
+        "{}", &outside, "{}", &nested, "{}", &first, &found, "{}", &first, &broken, "{}", &first,
+        &ambiguous, "{}", &first, &found,
+    ])
+    .await;
+    for id in ["track", album, album, album, album] {
+        assert!(matches!(
+            yt.delete_upload_entity(id).await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    yt.delete_upload_entity("FEmusic_library_privately_owned_release_detailother")
+        .await
+        .unwrap();
+    let calls = server.await.unwrap();
+    for i in [6, 9, 12, 15] {
+        assert_eq!(calls[i].1["continuation"], "albums");
+    }
+}
