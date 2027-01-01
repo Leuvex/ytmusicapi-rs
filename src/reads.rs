@@ -143,19 +143,8 @@ impl YTMusic {
                 }
                 cell.clone()
             } else {
-                if slots.len() >= 16
-                    && let Some(oldest) = slots
-                        .iter()
-                        .filter_map(|(k, v)| Some((k, v.get()?.0)))
-                        .min_by_key(|(_, t)| *t)
-                        .map(|(k, _)| k.clone())
-                {
-                    slots.remove(&oldest);
-                }
                 let cell = Arc::new(OnceCell::new());
-                if slots.len() < 16 {
-                    slots.insert(id.to_owned(), cell.clone());
-                }
+                slots.insert(id.to_owned(), cell.clone());
                 cell
             }
         };
@@ -170,10 +159,24 @@ impl YTMusic {
                 (Instant::now(), value)
             })
             .await;
-        if ttl.is_zero() || result.1.is_err() {
+        {
             let mut slots = lock_or_reset(&self.reads.albums);
-            if slots.get(id).is_some_and(|other| Arc::ptr_eq(other, &slot)) {
-                slots.remove(id);
+            if ttl.is_zero() || result.1.is_err() {
+                if slots.get(id).is_some_and(|other| Arc::ptr_eq(other, &slot)) {
+                    slots.remove(id);
+                }
+            } else if slots.len() > 16 {
+                // Pending reads are shared independently of the completed cache budget.
+                let ready = slots.iter().filter_map(|(key, cell)| {
+                    let (when, album) = cell.get()?;
+                    album.is_ok().then_some((key, *when))
+                });
+                if ready.clone().nth(16).is_some()
+                    && let Some((oldest, _)) = ready.min_by_key(|(_, when)| *when)
+                {
+                    let oldest = oldest.clone();
+                    slots.remove(&oldest);
+                }
             }
         }
         result

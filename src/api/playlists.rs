@@ -472,7 +472,7 @@ fn confirm_edit(edit: &PlaylistEdit) -> Result<()> {
     confirm_status(edit.status())
 }
 
-fn confirm_status(status: Option<ChangeStatus>) -> Result<()> {
+pub(super) fn confirm_status(status: Option<ChangeStatus>) -> Result<()> {
     match status {
         Some(ChangeStatus::Succeeded) => Ok(()),
         Some(ChangeStatus::Failed | ChangeStatus::Rejected | ChangeStatus::Denied) => {

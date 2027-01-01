@@ -664,3 +664,164 @@ async fn playlist_and_radio_select_their_own_tokens_and_reject_broken_pages() {
     assert!(calls[1].0.ends_with("continuation=playlist"));
     assert!(calls[3].0.ends_with("continuation=radio"));
 }
+
+#[tokio::test]
+async fn personal_queues_prefer_the_playlist_key_unless_radio_is_explicit() {
+    let both = radio_page(
+        json!([]),
+        json!([radio_track("one")]),
+        json!([
+            {"nextRadioContinuationData":{"continuation":"radio"}},
+            {"nextContinuationData":{"continuation":"playlist"}}
+        ]),
+    );
+    let end=json!({"continuationContents":{"playlistPanelContinuation":{"contents":[radio_track("two")]}}}).to_string();
+    let only_radio = radio_page(
+        json!([]),
+        json!([radio_track("one")]),
+        json!([{"nextRadioContinuationData":{"continuation":"radio"}}]),
+    );
+    for id in ["LM", "VLLM", "SE"] {
+        let (yt, server) = signed(&[
+            &both,
+            &end,
+            &both,
+            &end,
+            &both,
+            &end,
+            &both,
+            &end,
+            &only_radio,
+        ])
+        .await;
+        let opt = WatchOptions {
+            playlist_id: Some(id),
+            limit: 2,
+            ..Default::default()
+        };
+        yt.get_watch_playlist(opt).await.unwrap();
+        yt.get_watch_playlist_with_filters(opt).await.unwrap();
+        yt.get_watch_playlist_page(opt)
+            .await
+            .unwrap()
+            .load_all()
+            .await
+            .unwrap();
+        yt.get_watch_playlist(WatchOptions { radio: true, ..opt })
+            .await
+            .unwrap();
+        assert!(!yt.get_watch_playlist_page(opt).await.unwrap().has_next());
+        let calls = server.await.unwrap();
+        for i in [1, 3, 5] {
+            assert!(calls[i].0.ends_with("continuation=playlist"));
+        }
+        assert!(calls[7].0.ends_with("continuation=radio"));
+    }
+}
+
+#[tokio::test]
+async fn radio_overlap_can_exceed_twenty_four_positions() {
+    for (length, offset, indexed, expected) in [
+        (48, 24, true, 72),
+        (50, 25, true, 75),
+        (50, 24, true, 74),
+        (48, 24, false, 96),
+    ] {
+        let batch = |start| {
+            (start..start + length)
+                .map(|i| {
+                    let mut row = radio_track(&format!("t{i}"));
+                    let mut end = json!({"playlistId":"RDmix"});
+                    if indexed {
+                        end["index"] = json!(i);
+                    }
+                    row["playlistPanelVideoRenderer"]["navigationEndpoint"] =
+                        json!({"watchEndpoint":end});
+                    row
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = radio_page(
+            json!([]),
+            json!(batch(0)),
+            json!([{"nextRadioContinuationData":{"continuation":"go"}}]),
+        );
+        let more=json!({"continuationContents":{"playlistPanelContinuation":{"contents":batch(offset)}}}).to_string();
+        let (yt, server) = mock(&[&first, &more, &first, &more, &first, &more]).await;
+        let args = WatchOptions {
+            video_id: Some("seed"),
+            limit: 150,
+            ..Default::default()
+        };
+        let a = yt.get_watch_playlist(args).await.unwrap().tracks;
+        let b = yt
+            .get_watch_playlist_with_filters(args)
+            .await
+            .unwrap()
+            .playlist
+            .tracks;
+        let mut p = yt.get_watch_playlist_page(args).await.unwrap();
+        p.load_all().await.unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a, p.items);
+        let ids = a
+            .iter()
+            .map(|q| q.video_id.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), expected);
+        assert_eq!(
+            ids.iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            length + offset
+        );
+        assert_eq!(
+            ids[length],
+            if expected == length * 2 {
+                format!("t{offset}")
+            } else {
+                format!("t{length}")
+            }
+        );
+        assert_eq!(server.await.unwrap().len(), 6);
+    }
+}
+
+#[tokio::test]
+async fn queue_duration_accepts_split_and_simple_text() {
+    let f = |t| json!({"playlistPanelVideoRenderer":{"videoId":"a","lengthText":t}});
+    let page = radio_page(
+        json!([]),
+        json!([
+            f(json!({"runs":[{"text":"2:"},{"text":"03"}]})),
+            f(json!({"simpleText":"2:03"})),
+            f(json!({"runs":[{"text":"2:03"}]}))
+        ]),
+        json!([]),
+    );
+    let (yt, server) = mock(&[&page]).await;
+    let tracks = yt
+        .get_watch_playlist(WatchOptions {
+            video_id: Some("s"),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .tracks;
+    assert_eq!(
+        tracks
+            .iter()
+            .map(|t| t.duration.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("2:03"); 3]
+    );
+    assert_eq!(
+        tracks
+            .iter()
+            .map(|t| t.duration_seconds)
+            .collect::<Vec<_>>(),
+        [Some(123); 3]
+    );
+    assert_eq!(server.await.unwrap().len(), 1);
+}

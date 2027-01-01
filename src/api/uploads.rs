@@ -295,7 +295,7 @@ fn uploaded_track(v: &Value) -> Result<Track> {
     let entity = upload_id(v)?;
     let id = queue_id(v).ok_or(Error::Format("upload.videoId"))?;
     let duration_text = &v["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"];
-    let length = duration_text["runs"][0]["text"].as_str();
+    let length = text(duration_text);
     let like = list(&v["menu"]["menuRenderer"]["topLevelButtons"])
         .iter()
         .find_map(|b| string(&b["likeButtonRenderer"]["likeStatus"]));
@@ -303,8 +303,8 @@ fn uploaded_track(v: &Value) -> Result<Track> {
         entity_id: Some(entity.to_owned()),
         video_id: Some(id.to_owned()),
         title: text(column_text(v, 0)),
-        duration: length.map(str::to_owned),
-        duration_seconds: length.and_then(duration),
+        duration_seconds: length.as_deref().and_then(duration),
+        duration: length,
         artists: list(column(v, 1)).iter().step_by(2).map(credit).collect(),
         album: column(v, 2).get(0).map(credit),
         like_status: like,

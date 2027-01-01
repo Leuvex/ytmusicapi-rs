@@ -420,3 +420,40 @@ async fn device_poll_recovers_from_transient_failures() {
     ));
     assert_eq!(server.await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn bearer_scheme_never_falls_back_to_browser_credentials() {
+    let (addr, offline) = watch_connections();
+    for scheme in ["Bearer", "bearer", "BEARER"] {
+        let auth = format!("{scheme} external");
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(AUTHORIZATION, auth.parse().unwrap());
+        headers.insert(COOKIE, "__Secure-3PAPISID=demo".parse().unwrap());
+        headers.insert("x-goog-authuser", "0".parse().unwrap());
+        headers.insert("x-goog-visitor-id", "guest".parse().unwrap());
+        let data = json!({"Authorization":auth,"X-Goog-Visitor-Id":"guest"});
+        for session in [
+            Session::from_headers(headers).unwrap(),
+            Session::from_json(&data.to_string(), None).unwrap(),
+            setup(&format!("Authorization: {auth}\nCookie: __Secure-3PAPISID=demo\nX-Goog-AuthUser: 0\nX-Goog-Visitor-Id: guest")).unwrap(),
+        ] {
+            let yt=client(addr,"ru",Some(session),None);
+            assert_eq!(yt.get_capabilities().kind,AccessKind::ExternalBearer);
+            let h=yt.headers().await.unwrap();
+            assert!(h[AUTHORIZATION]=="Bearer external");
+            assert!(h[COOKIE]=="SOCS=CAI");
+        }
+    }
+    assert!(
+        setup("Authorization: bearer\nCookie: __Secure-3PAPISID=demo\nX-Goog-AuthUser: 0").is_err()
+    );
+    assert!(
+        setup("Authorization: bearer invalidé\nCookie: __Secure-3PAPISID=demo\nX-Goog-AuthUser: 0")
+            .is_err()
+    );
+    assert!(matches!(
+        Session::from_json(r#"{"refresh_token":null}"#, None),
+        Err(Error::Invalid("refresh_token"))
+    ));
+    offline();
+}

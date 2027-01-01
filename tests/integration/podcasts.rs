@@ -25,7 +25,9 @@ async fn podcast_continuation_and_episode_timestamps() {
     );
     let more = json!({"continuationContents":{"musicShelfContinuation":{"contents":[
         {"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"First"}]},
-         "description":{"runs":[{"text":"One "},{"text":"episode"}]}}}
+         "description":{"runs":[{"text":"One "},{"text":"episode"}]},
+         "subtitle":{"runs":[{"text":"10 "},{"text":"May"},{"text":" • "},{"text":"Show"}]},
+         "playbackProgress":{"musicPlaybackProgressRenderer":{"durationText":{"simpleText":"1:07"}}}}}
     ]}}})
     .to_string();
     let episode = page(
@@ -39,6 +41,8 @@ async fn podcast_continuation_and_episode_timestamps() {
     assert_eq!(data.description.as_deref(), Some("A show"));
     assert_eq!(data.episodes[0].description.as_deref(), Some("One episode"));
     assert_eq!(data.episodes[0].title.as_deref(), Some("First"));
+    assert_eq!(data.episodes[0].date.as_deref(), Some("10 May"));
+    assert_eq!(data.episodes[0].duration.as_deref(), Some("1:07"));
     let episode = yt.get_episode("MPEDx").await.unwrap();
     assert_eq!(episode.description[0].seconds, Some(60));
     assert_eq!(episode.saved, Some(true));
@@ -162,4 +166,36 @@ async fn episode_playlist_follows_only_a_matching_show_link() {
         ));
     }
     assert_eq!(server.await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn episode_and_show_metadata_accept_split_and_simple_text() {
+    let show = |duration: Value| {
+        let h = json!({"musicResponsiveHeaderRenderer":{
+          "title":{"runs":[{"text":"Title"}]},
+          "straplineTextOne":{"runs":[{"text":"Two "},{"text":"Words","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}}]},
+          "subtitle":{"runs":[{"text":"12 "},{"text":"May"}]},
+          "progress":{"musicPlaybackProgressRenderer":{"durationText":duration}}
+        }});
+        json!({"contents":{"twoColumnBrowseResultsRenderer":{
+            "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[h]}}}}],
+            "secondaryContents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[]}}]}}
+        }}}).to_string()
+    };
+    let single = show(json!({"runs":[{"text":"5:20"}]}));
+    let pair = show(json!({"runs":[{"text":" • "},{"text":"5:20"}]}));
+    let split = show(json!({"runs":[{"text":" • "},{"text":"5:"},{"text":"20"}]}));
+    let simple = show(json!({"simpleText":"5:20"}));
+    let (yt, server) = mock(&[&single, &single, &pair, &simple, &split]).await;
+    let p = yt.get_podcast("PL", None).await.unwrap();
+    let a = p.author.unwrap();
+    assert_eq!(a.name.as_deref(), Some("Two Words"));
+    assert_eq!(a.id.as_deref(), Some("UC1"));
+    for _ in 0..4 {
+        let ep = yt.get_episode("MPED1").await.unwrap();
+        assert_eq!(ep.date.as_deref(), Some("12 May"));
+        assert_eq!(ep.duration.as_deref(), Some("5:20"));
+        assert_eq!(ep.author.as_ref(), Some(&a));
+    }
+    assert_eq!(server.await.unwrap().len(), 5);
 }

@@ -205,3 +205,27 @@ fn text_import_never_resolves_urls_and_rejects_ambiguous_metadata() {
         assert!(YTMusic::import_playlist(bad, Pls).is_err());
     }
 }
+
+#[test]
+fn csv_distinguishes_bracket_names_from_artist_arrays() {
+    for col in ["artist", "artists", "artist_name"] {
+        let csv = format!(
+            "title,{col}\nSong,[Band]\nSong,\"[Band]\"\nSong,\"[\"\"A\"\",\"\"B\"\"]\"\nSong,\"[\"\"A\"\"\"\nSong,\"[1,2]\"\nSong,\"[Band, Live]\"\nSong,[invalid\n"
+        );
+        let p = YTMusic::import_playlist(&csv, PlaylistFormat::Csv).unwrap();
+        assert_eq!(p.skipped, [3, 4, 6]);
+        assert_eq!(p.tracks.len(), 4);
+        assert_eq!(p.tracks[3].artists[0].name.as_deref(), Some("[Band, Live]"));
+        for t in &p.tracks[..2] {
+            assert_eq!(t.artists[0].name.as_deref(), Some("[Band]"));
+        }
+        assert_eq!(p.tracks[2].artists.len(), 2);
+        let encoded = YTMusic::export_playlist(&p.tracks, PlaylistFormat::Csv).unwrap();
+        assert_eq!(
+            YTMusic::import_playlist(&encoded, PlaylistFormat::Csv)
+                .unwrap()
+                .tracks,
+            p.tracks
+        );
+    }
+}

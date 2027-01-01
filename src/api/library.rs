@@ -518,9 +518,7 @@ pub(super) fn artists(items: &[Value]) -> Result<Vec<Artist>> {
                     Some("MUSIC_PAGE_TYPE_ARTIST") => Some("artist".into()),
                     other => other.map(str::to_owned),
                 },
-                subscribers: count_label(&column(v, 1)[0]["text"])
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
+                subscribers: subscriber_count(column_text(v, 1)),
                 ..Default::default()
             };
             menu_playlists(&mut artist, v);

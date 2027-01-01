@@ -145,7 +145,16 @@ pub(super) fn import(mut input: &str) -> Result<PlaylistPreview> {
                     }
                     "title" => row.title = Some(field),
                     "artists" if field.starts_with('[') => {
-                        row.artists = serde_json::from_str(&field).ok()?
+                        row.artists = match serde_json::from_str(&field) {
+                            Ok(names) => names,
+                            // A single name like [Band] is not a JSON array of strings.
+                            Err(e)
+                                if e.is_syntax() && field.contains(']') && !field.contains('"') =>
+                            {
+                                vec![field]
+                            }
+                            Err(_) => return None,
+                        }
                     }
                     "artists" => row.artists.push(field),
                     "album" => row.album = Some(field),

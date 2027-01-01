@@ -42,8 +42,15 @@ impl YTMusic {
     /// Loads all section pages for a mood or genre using the parameters from [`Self::get_mood_categories`].
     pub async fn get_moods_genres(&self, params: &str) -> Result<Vec<Section>> {
         let body = json!({"browseId":"FEmusic_moods_and_genres_category","params":params});
+        self.mixed_sections(body).await
+    }
+
+    pub(super) async fn mixed_sections(&self, body: Value) -> Result<Vec<Section>> {
         let response = self.post("browse", &body, None).await?;
-        let section = section_list(&response)?;
+        let section = match response["contents"].get("sectionListRenderer") {
+            Some(section) => section,
+            None => section_list(&response)?,
+        };
         let (rows, token) = crate::page::feed_rows(section, contents(section)?)?;
         let mut sections = mixed(rows)?;
         drop(response);
@@ -224,14 +231,10 @@ fn new_video(v: &Value) -> Option<Value> {
         .skip(1)
         .filter_map(|r| r["text"].as_str());
     item["views"] = metadata.clone().find_map(views).into();
-    let length = &v["lengthText"];
-    let labels = [
-        length["simpleText"].as_str(),
-        length["runs"][0]["text"].as_str(),
-    ];
-    if let Some((label, seconds)) = labels
+    let length = text(&v["lengthText"]);
+    if let Some((label, seconds)) = length
+        .as_deref()
         .into_iter()
-        .flatten()
         .chain(metadata)
         .find_map(|s| duration(s).map(|seconds| (s, seconds)))
     {
@@ -265,10 +268,7 @@ fn rank(data: &Value) -> (Option<String>, Option<String>) {
         Some("ARROW_CHART_NEUTRAL") => Some("neutral"),
         other => other,
     };
-    (
-        string(&index["text"]["runs"][0]["text"]),
-        trend.map(str::to_owned),
-    )
+    (text(&index["text"]), trend.map(str::to_owned))
 }
 
 fn explore(response: &Value) -> Result<Explore> {
@@ -334,7 +334,7 @@ fn chart_artist(data: &Value) -> Artist {
     Artist {
         name: text(column_text(data, 0)),
         browse_id: string(browse_id(data)),
-        subscribers: count_label(&column(data, 1)[0]["text"]).map(str::to_owned),
+        subscribers: subscriber_count(column_text(data, 1)),
         thumbnails: images(thumbnails(data)),
         rank,
         trend,
@@ -423,17 +423,20 @@ fn charts(response: &Value, country: &str) -> Result<Charts> {
             )
         })
         .ok_or(Error::Format("charts.menu"))?;
-    let selected = &menu["title"]["runs"][0];
-    if selected.is_null() {
-        return Err(Error::Format("charts.country"));
-    }
+    let title = &menu["title"];
+    let country_name = text(title).ok_or(Error::Format("charts.country"))?;
+    let mut selected: crate::TextRun = match title["runs"].get(0) {
+        Some(run) => parse(run.clone(), "charts.country")?,
+        None => Default::default(),
+    };
+    selected.text = Some(country_name);
     let options: Vec<_> = list(&response["frameworkUpdates"]["entityBatchUpdate"]["mutations"])
         .iter()
         .filter_map(|m| m["payload"]["musicFormBooleanChoice"]["opaqueToken"].as_str())
         .collect();
     let mut result = Charts {
         countries: Countries {
-            selected: parse(selected.clone(), "charts.country")?,
+            selected,
             options: options.into_iter().map(str::to_owned).collect(),
         },
         ..Default::default()

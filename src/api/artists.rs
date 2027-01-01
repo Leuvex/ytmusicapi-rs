@@ -30,7 +30,7 @@ impl YTMusic {
         let mut out = json!({
             "description":null, "descriptionRuns":[], "views":null, "name":name,
             "channelId":button["channelId"],"subscribed":button["subscribed"],
-            "subscribers":button["subscriberCountText"]["runs"][0]["text"],
+            "subscribers":text(&button["subscriberCountText"]),
             "monthlyListeners":monthly,"thumbnails":thumbnails(header),
             "shuffleId":header["playButton"]["buttonRenderer"]["navigationEndpoint"]["watchEndpoint"]["playlistId"],
             "radioId":playlist_id(&header["startRadioButton"]["buttonRenderer"]["navigationEndpoint"]),
@@ -41,7 +41,7 @@ impl YTMusic {
             .find_map(|r| r.get("musicDescriptionShelfRenderer"))
         {
             description(&mut out, &desc["description"]["runs"]);
-            out["views"] = desc["subheader"]["runs"][0]["text"].clone();
+            out["views"] = text(&desc["subheader"]).into();
         }
         let mut preview = Vec::new();
         if let Some(shelf) = rows.iter().find_map(|r| r.get("musicShelfRenderer")) {

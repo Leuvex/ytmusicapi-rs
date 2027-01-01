@@ -93,7 +93,7 @@ async fn explore_and_charts_handle_missing_sections() {
         "",
         json!([{"musicResponsiveListItemRenderer":{
             "navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}},
-            "flexColumns":[{},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Подписчики: 4,5 млн"}]}}}],
+            "flexColumns":[{},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Подписчики: 4"},{"text":",5 млн"}]}}}],
             "customIndexColumn":{"musicCustomIndexColumnRenderer":{
                 "text":{"runs":[{"text":"7"}]},"icon":{"iconType":"ARROW_DROP_UP"}
             }}
@@ -365,7 +365,7 @@ async fn new_videos_continue_past_a_page_of_only_podcast_episodes() {
     let last = json!({"onResponseReceivedActions":[{"appendContinuationItemsAction":{
         "continuationItems":[{"musicTwoRowItemRenderer":{
             "title":{"runs":[{"text":"Last","navigationEndpoint":{"watchEndpoint":{"videoId":"clip2"}}}]},
-            "lengthText":{"runs":[{"text":"2:07"}]}
+            "lengthText":{"runs":[{"text":"2:"},{"text":"07"}]}
         }}]
     }}]}).to_string();
     let (yt, server) = mock(&[&first, &middle, &last]).await;
@@ -585,4 +585,43 @@ async fn selective_decoder_reads_escaped_keys_and_skips_tracking_subtrees() {
     let clips = yt.get_new_videos(None).await.unwrap();
     assert_eq!(clips[0].video_id.as_deref(), Some("track"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn charts_keep_complete_country_names_and_ranks() {
+    let chart = |t: Value, r: Value| {
+        let menu = json!({"musicShelfRenderer":{"subheaders":[{"musicSideAlignedItemRenderer":{"startItems":[{"musicSortFilterButtonRenderer":{"title":t}}]}}]}});
+        let artist = carousel(
+            "",
+            json!([{"musicResponsiveListItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}},"customIndexColumn":{"musicCustomIndexColumnRenderer":{"text":r}}}}]),
+        );
+        response(json!([menu, artist]))
+    };
+    let split = chart(
+        json!({"runs":[{"text":"United "},{"text":"States"}]}),
+        json!({"runs":[{"text":"1"},{"text":"2"}]}),
+    );
+    let simple = chart(json!({"simpleText":"Canada"}), json!({"simpleText":"12"}));
+    let good = chart(
+        json!({"runs":[{"text":"Canada"}]}),
+        json!({"simpleText":"12"}),
+    );
+    let (yt, server) = mock(&[&split, &simple, &good]).await;
+    let a = yt.get_charts("US").await.unwrap();
+    assert_eq!(a.countries.selected.text.as_deref(), Some("United States"));
+    assert_eq!(a.artists[0].rank.as_deref(), Some("12"));
+    assert_eq!(
+        yt.get_charts("CA")
+            .await
+            .unwrap()
+            .countries
+            .selected
+            .text
+            .as_deref(),
+        Some("Canada")
+    );
+    let b = yt.get_charts("CA").await.unwrap();
+    assert_eq!(b.countries.selected.text.as_deref(), Some("Canada"));
+    assert_eq!(b.artists[0].rank.as_deref(), Some("12"));
+    assert_eq!(server.await.unwrap().len(), 3);
 }

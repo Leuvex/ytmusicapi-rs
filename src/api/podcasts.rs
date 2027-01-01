@@ -200,8 +200,8 @@ impl YTMusic {
         let response = self.browse(&format!("MPED{id}")).await?;
         let (mut out, header, second) = podcast_page(&response)?;
         let progress = &header["progress"]["musicPlaybackProgressRenderer"];
-        out["date"] = header["subtitle"]["runs"][0]["text"].clone();
-        out["duration"] = progress["durationText"]["runs"][1]["text"].clone();
+        out["date"] = episode_date(&header["subtitle"]).into();
+        out["duration"] = episode_duration(&progress["durationText"]).into();
         out["progressPercentage"] = progress["playbackProgressPercentage"].clone();
         out["saved"] = saved(header);
         let buttons = list(&header["buttons"]);
@@ -235,8 +235,9 @@ impl YTMusic {
 fn podcast_page(response: &Value) -> Result<(Value, &Value, &Value)> {
     let header = &section_list(response)?["contents"][0]["musicResponsiveHeaderRenderer"];
     let title = text(&header["title"]).ok_or(Error::Format("podcast.title"))?;
-    let channel = &header["straplineTextOne"]["runs"][0];
-    let author = channel.get("text").map(|_| name_id(channel));
+    let channel = &header["straplineTextOne"];
+    let author =
+        text(channel).map(|name| json!({"name":name,"id":browse_id(linked_run(&channel["runs"]))}));
     let second = &response["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]
         ["contents"][0];
     Ok((

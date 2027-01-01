@@ -203,3 +203,60 @@ async fn cancelled_album_leader_releases_waiters() {
     assert_eq!(yt.read_stats().shared, 1);
     assert_eq!(server.await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn in_flight_album_loads_are_shared_beyond_the_cache_limit() {
+    use std::{
+        future::{Future, poll_fn},
+        task::Poll,
+    };
+    for (n, duplicate) in [(16, 15), (17, 0), (17, 16)] {
+        let reply = albums::album_page(track("Song"));
+        let (yt, server) = mock(&vec![reply.as_str(); n]).await;
+        let ids = (0..n)
+            .chain([duplicate])
+            .map(|i| format!("MPRE{i}"))
+            .collect::<Vec<_>>();
+        let mut tasks = ids
+            .iter()
+            .map(|id| Box::pin(yt.get_album(id)))
+            .collect::<Vec<_>>();
+        for task in &mut tasks {
+            assert!(
+                poll_fn(|cx| Poll::Ready(task.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+        }
+        assert_eq!(yt.read_stats().shared, 1);
+        for (task, id) in tasks.into_iter().zip(&ids) {
+            assert_eq!(task.await.unwrap().browse_id.as_ref(), Some(id));
+        }
+        assert_eq!(yt.read_stats().requests, n as u64);
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), n);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(_, b)| b["browseId"] == ids[n])
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_completed_albums_count_against_the_cache_limit() {
+    let page = albums::album_page(track("Song"));
+    let (yt, server) = mock(&[page.as_str(); 18]).await;
+    let yt = yt.with_read_policy(policy()).unwrap();
+    for i in 0..17 {
+        yt.get_album(&format!("MPRE{i}")).await.unwrap();
+    }
+    for i in 1..17 {
+        yt.get_album(&format!("MPRE{i}")).await.unwrap();
+    }
+    assert_eq!(yt.read_stats().cache_hits, 16);
+    yt.get_album("MPRE0").await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 18);
+}

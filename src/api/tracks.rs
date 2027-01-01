@@ -11,17 +11,15 @@ use crate::{
 };
 use crate::{
     Error, Result, Section, YTMusic,
-    content::{check_id, images, list, mixed, text},
-    page::contents,
+    content::{check_id, images, list, text},
 };
 use serde_json::{Value, json};
 
 impl YTMusic {
-    /// Loads related sections using the `related` browse ID from a watch queue.
+    /// Loads all pages of related sections using the `related` browse ID from a watch queue.
     pub async fn get_song_related(&self, id: &str) -> Result<Vec<Section>> {
         check_id(id, "related ID")?;
-        let response = self.browse(id).await?;
-        mixed(contents(&response["contents"]["sectionListRenderer"])?)
+        self.mixed_sections(json!({"browseId":id})).await
     }
 
     /// Loads contributors and metadata sources using the track's `MPTC` credits ID.

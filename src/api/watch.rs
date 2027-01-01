@@ -170,6 +170,7 @@ impl YTMusic {
     /// Loads a queue from a video ID, a playlist ID or both. A null `unplayableText` keeps the track;
     /// a non-null marker skips it. The optional `lyrics` and `related` IDs link to other pages.
     /// Radio prefers its own continuation, then a regular key or a trailing marker.
+    /// `LM` and `SE` use playlist continuations unless radio is explicitly requested.
     pub async fn get_watch_playlist(&self, options: WatchOptions<'_>) -> Result<Queue> {
         Ok(self.watch(options, None, false).await?.0)
     }
@@ -192,6 +193,7 @@ impl YTMusic {
 
     /// Opens the first queue page. The pager controls later reads; `options.limit` is ignored.
     /// Only overlapping rows with identical playlist, index and video ID are collapsed.
+    /// The comparison window grows with the largest page seen, starting at 24 entries.
     pub async fn get_watch_playlist_page(
         &self,
         options: WatchOptions<'_>,
@@ -292,9 +294,10 @@ impl YTMusic {
             }
         }
         let tracks = queue(rows)?;
-        let radio = options.radio
-            || filter.is_some()
-            || (!playlist.starts_with("PL") && !playlist.starts_with("OLA"));
+        let regular = playlist.starts_with("PL")
+            || playlist.starts_with("OLA")
+            || matches!(playlist.as_str(), "LM" | "SE");
+        let radio = options.radio || filter.is_some() || !regular;
         let kind = Page::Queue { radio };
         let token = crate::page::queue_token(panel, rows, radio)?;
         let mut tail = positions(rows);
@@ -302,16 +305,16 @@ impl YTMusic {
         pager.follow(kind, token, move |rows| {
             let mut items = queue(rows)?;
             let mut next = positions(rows);
-            let max = tail.len().min(next.len()).min(24);
-            let overlap = (1..=max)
+            // Only the indexed prefix can overlap. Bound retained history by page size.
+            let indexed = next.iter().take_while(|p| p.is_some()).count();
+            let overlap = (1..=tail.len().min(indexed))
                 .rev()
-                .find(|&n| {
-                    next[..n].iter().all(Option::is_some) && tail[tail.len() - n..] == next[..n]
-                })
+                .find(|&n| tail.ends_with(&next[..n]))
                 .unwrap_or(0);
             items.drain(..overlap);
+            let keep = tail.len().max(next.len()).max(24);
             tail.extend(next.drain(overlap..));
-            let discard = tail.len().saturating_sub(24);
+            let discard = tail.len().saturating_sub(keep);
             tail.drain(..discard);
             Ok(items)
         });
@@ -386,7 +389,7 @@ fn queue_track(data: &Value) -> Result<Track> {
     let mut track = Track {
         video_id: Some(video.to_owned()),
         title: text(&data["title"]),
-        duration: string(&data["lengthText"]["runs"][0]["text"]),
+        duration: text(&data["lengthText"]),
         thumbnails: images(&data["thumbnail"]["thumbnails"]),
         like_status: like.map(str::to_owned),
         video_type: string(video_type(&data["navigationEndpoint"])),

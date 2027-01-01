@@ -309,3 +309,51 @@ async fn timed_lyrics_leave_bearer_and_profile_out_of_mobile_requests() {
     assert_eq!(calls[0].1["context"]["user"], json!({}));
     assert_eq!(calls[1].1["context"]["user"]["onBehalfOfUser"], "brand");
 }
+
+#[tokio::test]
+async fn related_sections_follow_both_token_formats_and_reject_damaged_tails() {
+    let section = |s| json!({"musicDescriptionShelfRenderer":{"description":{"simpleText":s}}});
+    let first = json!({"contents":{"sectionListRenderer":{"contents":[section("A")],
+        "continuations":[{"nextContinuationData":{"continuation":"more"}}]}}})
+    .to_string();
+    let middle=json!({"continuationContents":{"sectionListContinuation":{"contents":[section("B"),more_rows("inline")]}}}).to_string();
+    let last = appended(json!([section("C")]));
+    let bad = appended(json!([more_rows(" ")]));
+    let cycle=json!({"continuationContents":{"sectionListContinuation":{"contents":[],"continuations":[{"nextContinuationData":{"continuation":"more"}}]}}}).to_string();
+    let (yt, server) = mock(&[&first, &middle, &last, &first, &bad, &first, &cycle]).await;
+    let rows = yt.get_song_related("related").await.unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, label) in rows.iter().zip(["A", "B", "C"]) {
+        assert!(matches!(&row.contents,SectionContents::Text(t) if t==label));
+    }
+    assert!(matches!(
+        yt.get_song_related("related").await,
+        Err(Error::Format("pagination.continuation"))
+    ));
+    assert!(matches!(
+        yt.get_song_related("related").await,
+        Err(Error::PaginationLoop)
+    ));
+    let calls = server.await.unwrap();
+    assert!(calls[1].0.ends_with("continuation=more"));
+    assert_eq!(calls[1].1["browseId"], "related");
+    assert_eq!(calls[2].1["continuation"], "inline");
+}
+
+#[tokio::test]
+async fn similar_tracks_include_later_related_sections_only_once() {
+    let tabs = json!([
+        {"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[{"playlistPanelVideoRenderer":{"videoId":"seed"}}]}}}}}},
+        {"tabRenderer":{"endpoint":{"browseEndpoint":{"browseId":"related","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_TRACK_RELATED"}}}}}}
+    ]);
+    let queue=json!({"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":tabs}}}}}).to_string();
+    let first =
+        json!({"contents":{"sectionListRenderer":{"contents":[more_rows("more")]}}}).to_string();
+    let last =
+        appended(json!([{"musicCarouselShelfRenderer":{"contents":[track("A"),track("A")]}}]));
+    let (yt, server) = mock(&[&queue, &first, &last]).await;
+    let list = yt.find_similar_tracks("seed").await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].video_id.as_deref(), Some("v"));
+    assert_eq!(server.await.unwrap()[2].1["continuation"], "more");
+}

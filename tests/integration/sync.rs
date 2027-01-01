@@ -495,3 +495,87 @@ async fn absent_track_rows_cannot_hide_a_nonempty_playlist() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn prepend_preserves_the_old_occurrences_and_the_requested_batch() {
+    let old = page("PL", &[("a", "1"), ("a", "2")]);
+    for (entries, ok) in [
+        ([("b", "3"), ("c", "4"), ("a", "1"), ("a", "2")], true),
+        ([("b", "3"), ("c", "4"), ("a", "2"), ("a", "1")], false),
+        ([("b", "3"), ("c", "4"), ("a", "1"), ("a", "5")], false),
+        ([("b", "3"), ("a", "1"), ("a", "2"), ("c", "4")], false),
+        ([("b", "3"), ("b", "4"), ("a", "1"), ("a", "2")], false),
+    ] {
+        let (yt, server) = signed(&[&old, &old, OK, &page("PL", &entries)]).await;
+        let result = yt.add_missing_playlist_items("PL", &["b", "c"]).await;
+        if ok {
+            assert_eq!(result.unwrap(), ["b", "c"])
+        } else {
+            assert!(matches!(result, Err(Error::UnknownOutcome)))
+        }
+        assert_eq!(
+            server
+                .await
+                .unwrap()
+                .iter()
+                .filter(|(url, _)| url.contains("edit_playlist"))
+                .count(),
+            1
+        );
+    }
+}
+#[tokio::test]
+async fn checked_add_merge_and_sync_accept_either_end_without_replay() {
+    for top in [true, false] {
+        let a = page("PL1", &[("b", "s1"), ("a", "s2")]);
+        let old = page("PL2", &[("a", "1")]);
+        let after = if top {
+            page("PL2", &[("b", "2"), ("a", "1")])
+        } else {
+            page("PL2", &[("a", "1"), ("b", "2")])
+        };
+        let (yt, server) = signed(&[&old, &old, OK, &after, &after]).await;
+        let add = yt.add_missing_playlist_items("PL2", &["b"]).await;
+        assert_eq!(add.unwrap(), ["b"]);
+        assert!(
+            yt.add_missing_playlist_items("PL2", &["b"])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            server
+                .await
+                .unwrap()
+                .iter()
+                .filter(|(url, _)| url.contains("edit_playlist"))
+                .count(),
+            1
+        );
+        let (yt, server) = signed(&[&a, &old, &old, &a, OK, &after]).await;
+        let merge = yt.merge_playlists("PL1", "PL2").await;
+        assert_eq!(merge.unwrap(), ["b"]);
+        assert_eq!(
+            server
+                .await
+                .unwrap()
+                .iter()
+                .filter(|(url, _)| url.contains("edit_playlist"))
+                .count(),
+            1
+        );
+        let (yt, server) = signed(&[&a, &old, &a, &old, &old, &a, OK, &after]).await;
+        let plan = yt.plan_playlist_sync("PL1", "PL2").await.unwrap();
+        let sync = yt.sync_playlists(&plan).await;
+        assert!(!sync.unwrap());
+        assert_eq!(
+            server
+                .await
+                .unwrap()
+                .iter()
+                .filter(|(url, _)| url.contains("edit_playlist"))
+                .count(),
+            1
+        );
+    }
+}

@@ -209,6 +209,13 @@ fn display_count(label: &str) -> Option<&str> {
     Some(&text[..end])
 }
 
+pub(crate) fn subscriber_count(value: &Value) -> Option<String> {
+    text(value)
+        .as_deref()
+        .and_then(display_count)
+        .map(str::to_owned)
+}
+
 pub(crate) fn count_label(value: &Value) -> Option<&str> {
     display_count(value.as_str()?)
 }
@@ -365,7 +372,7 @@ pub(crate) fn flat(v: &Value) -> Result<Track> {
             track.video_id = Some(id);
         }
         track.browse_id = string(browse_id(first));
-        track.date = string(&column(v, 2)[0]["text"]);
+        track.date = episode_date(column_text(v, 2));
     } else {
         song_runs(&mut track, list(column(v, 1)), true);
         let album = &column(v, 2)[0];
@@ -376,14 +383,38 @@ pub(crate) fn flat(v: &Value) -> Result<Track> {
     Ok(track)
 }
 
+pub(crate) fn episode_date(subtitle: &Value) -> Option<String> {
+    let mut date = text(subtitle)?;
+    if let Some(end) = date.find(" • ") {
+        date.truncate(end);
+    }
+    Some(date)
+}
+
+pub(crate) fn episode_duration(field: &Value) -> Option<String> {
+    let label = text(field)?;
+    // Some players prefix the duration with a playback status.
+    if let Some((_, time)) = label.rsplit_once('•') {
+        let time = time.trim();
+        return (!time.is_empty()).then(|| time.to_owned());
+    }
+    if duration(&label).is_none()
+        && let Some(time) = field["runs"][1]["text"].as_str()
+        && duration(time).is_some()
+    {
+        return Some(time.to_owned());
+    }
+    Some(label)
+}
+
 pub(crate) fn episode(v: &Value) -> Result<Value> {
     let tap = &v["onTap"];
     let name = text(&v["title"]).ok_or(Error::Format("episode.title"))?;
     Ok(json!({"index":tap["watchEndpoint"]["index"],"title":name,
         "description":text(&v["description"]),
-        "duration":v["playbackProgress"]["musicPlaybackProgressRenderer"]["durationText"]["runs"][1]["text"],
+        "duration":episode_duration(&v["playbackProgress"]["musicPlaybackProgressRenderer"]["durationText"]),
         "videoId":tap["watchEndpoint"]["videoId"],"browseId":tile_browse_id(v),
-        "videoType":video_type(tap),"date":v["subtitle"]["runs"][0]["text"],"thumbnails":thumbnails(v)}))
+        "videoType":video_type(tap),"date":episode_date(&v["subtitle"]),"thumbnails":thumbnails(v)}))
 }
 
 pub(crate) fn album(v: &Value) -> Value {
@@ -878,13 +909,10 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
             .map(|i| list(column(row, i)).iter().step_by(2).map(credit).collect())
             .unwrap_or_default();
         let release = release.and_then(|i| column(row, i).get(0)).map(credit);
+        let fixed_length;
         if let Some(fixed) = row.get("fixedColumns") {
-            let field = &fixed[0]["musicResponsiveListItemFixedColumnRenderer"]["text"];
-            length = field
-                .get("simpleText")
-                .unwrap_or(&field["runs"][0]["text"])
-                .as_str()
-                .map(|s| (s, duration(s.trim())));
+            fixed_length = text(&fixed[0]["musicResponsiveListItemFixedColumnRenderer"]["text"]);
+            length = fixed_length.as_deref().map(|s| (s, duration(s.trim())));
         }
         let tap = play(&row["overlay"]);
         let votes = &row["engagementBar"]["engagementBarViewModel"]["actions"][0]["votingViewModel"]
@@ -937,9 +965,9 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
                 .map(str::to_owned);
         }
         if album {
-            track.views = string(&column(row, 2)[0]["text"]);
+            track.views = text(column_text(row, 2));
             if available {
-                track.track_number = number(&row["index"]["runs"][0]["text"]);
+                track.track_number = number(&text(&row["index"]).into());
             }
         }
         if let Some((s, seconds)) = length.filter(|(s, _)| !s.is_empty()) {

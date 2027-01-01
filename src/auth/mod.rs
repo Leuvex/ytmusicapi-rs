@@ -49,7 +49,10 @@ impl Session {
     /// application's OAuth credentials.
     pub fn from_json(json: &str, credentials: Option<OAuthCredentials>) -> Result<Self> {
         let data: Value = serde_json::from_str(json).map_err(|_| Error::Invalid("session JSON"))?;
-        if data.get("refresh_token").is_some() {
+        if let Some(refresh) = data.get("refresh_token") {
+            if !refresh.is_string() {
+                return Err(Error::Invalid("refresh_token"));
+            }
             return Self::oauth(
                 data,
                 credentials.ok_or(Error::Invalid("OAuth credentials required"))?,
@@ -81,9 +84,14 @@ impl Session {
     }
 
     fn validated(mut clean: HeaderMap) -> Result<Self> {
-        let browser = !clean
+        let value = clean
             .get(AUTHORIZATION)
-            .is_some_and(|v| v.as_bytes().starts_with(b"Bearer ") && v.len() > 7);
+            .map(HeaderValue::to_str)
+            .transpose()
+            .map_err(|_| Error::Invalid("authorization header"))?
+            .unwrap_or_default();
+        let (scheme, token) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+        let browser = !scheme.eq_ignore_ascii_case("Bearer");
         if browser {
             let cookies = clean.get_all(COOKIE);
             if cookies.iter().nth(1).is_some() {
@@ -100,6 +108,11 @@ impl Session {
             }
             clean.remove(AUTHORIZATION);
         } else {
+            let token = token.trim_start();
+            if token.is_empty() || token.contains(char::is_whitespace) {
+                return Err(Error::Invalid("bearer token"));
+            }
+            clean.insert(AUTHORIZATION, secret(&format!("Bearer {token}"))?);
             clean.remove(COOKIE);
         }
         Ok(Self {

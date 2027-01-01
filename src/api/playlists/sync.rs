@@ -248,15 +248,20 @@ impl YTMusic {
             return Err(err);
         }
         let current = self.updated_entries(id, before).await?;
-        let Some(tail) = current.get(expected.len()..) else {
+        if current.len() != expected.len() + added.len() {
             return Err(Error::UnknownOutcome);
+        }
+        // The playlist's insert-at-top setting moves the whole new batch, never old entries.
+        let matches = |old: &[PlaylistEntry], new: &[PlaylistEntry]| {
+            old.iter().eq(expected.iter().copied())
+                && new
+                    .iter()
+                    .map(|e| e.video_id.as_str())
+                    .eq(added.iter().copied())
         };
-        if !current[..expected.len()].iter().eq(expected)
-            || !tail
-                .iter()
-                .map(|e| e.video_id.as_str())
-                .eq(added.iter().copied())
-        {
+        let (old, tail) = current.split_at(expected.len());
+        let (head, rest) = current.split_at(added.len());
+        if !matches(old, tail) && !matches(rest, head) {
             return Err(Error::UnknownOutcome);
         }
         pending.remove(id);
@@ -298,7 +303,8 @@ impl YTMusic {
     }
 
     /// Adds each absent ID once to an owned playlist. Returns the verified additions in order.
-    /// Up to 100 additions. After UnknownOutcome inspect the list before any further edit.
+    /// Up to 100 additions, in one batch at either end. Existing occurrence IDs must stay in order.
+    /// After [`Error::UnknownOutcome`] inspect the list before any further edit.
     /// This client blocks checked writes until it can observe the outstanding additions.
     /// Other clients and direct edits are not covered by this in-memory check.
     pub async fn add_missing_playlist_items(

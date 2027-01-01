@@ -26,15 +26,13 @@ impl YTMusic {
                     .get("activeAccountHeaderRenderer")
             })
             .ok_or(Error::Format("account.header"))?;
-        let name = header["accountName"]["runs"][0]["text"]
-            .as_str()
-            .ok_or(Error::Format("account.name"))?;
+        let name = text(&header["accountName"]).ok_or(Error::Format("account.name"))?;
         let url = header["accountPhoto"]["thumbnails"][0]["url"]
             .as_str()
             .ok_or(Error::Format("account.photo"))?;
         Ok(AccountInfo {
-            account_name: name.to_owned(),
-            channel_handle: string(&header["channelHandle"]["runs"][0]["text"]),
+            account_name: name,
+            channel_handle: text(&header["channelHandle"]),
             account_photo_url: url.to_owned(),
         })
     }
@@ -78,7 +76,8 @@ impl YTMusic {
     }
 
     /// Submits artist preferences using names from the supplied profile. With `None`, fetches the
-    /// profile first. Unknown artists are rejected.
+    /// profile first. Unknown artists are rejected. Explicit refusals return [`Error::Rejected`];
+    /// a response without a status cannot confirm that recommendations have changed.
     pub async fn set_tasteprofile(
         &self,
         artists: &[&str],
@@ -116,7 +115,10 @@ impl YTMusic {
             })
             .collect::<Result<Vec<_>>>()?;
         let body = json!({"browseId":"FEmusic_home","formData":{"impressionValues":impressions,"selectedValues":selected}});
-        self.change("browse", &body).await?;
+        let response = self.change("browse", &body).await?;
+        if let Some(status) = response.get("status") {
+            super::playlists::confirm_status(status.as_str().map(crate::ChangeStatus::from))?;
+        }
         Ok(())
     }
 }

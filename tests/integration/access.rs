@@ -97,3 +97,44 @@ async fn tv_rejects_unrecognized_and_bad_playlist_tiles() {
     }
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn tv_checks_grid_and_inline_continuations_on_every_page() {
+    let mut data = tv_grid();
+    let key = "/contents/tvBrowseRenderer/content/tvSecondaryNavRenderer/sections/0/tvSecondaryNavSectionRenderer/tabs/1/tabRenderer/content/tvSurfaceContentRenderer/content/gridRenderer";
+    let grid = data.pointer_mut(key).unwrap();
+    grid["items"].as_array_mut().unwrap().truncate(1);
+    let last = json!({"continuationContents":{"gridContinuation":grid}}).to_string();
+    let mut pages = Vec::new();
+    for bad in [json!({}), json!({"continuation":" "})] {
+        data.pointer_mut(key).unwrap()["continuations"] = json!([{"nextContinuationData":bad}]);
+        pages.push(data.to_string());
+    }
+    let mut inline = tv_grid();
+    inline.pointer_mut(key).unwrap()["items"][2] = more_rows("");
+    pages.push(inline.to_string());
+    let grid = data.pointer_mut(key).unwrap();
+    let broken = json!({"continuationContents":{"gridContinuation":grid}}).to_string();
+    grid["continuations"] = json!([{"nextContinuationData":{"continuation":"next"}}]);
+    let valid = data.to_string();
+    let (addr, server) = serve(
+        &[
+            &pages[0], &pages[1], &pages[2], &valid, &broken, &valid, &last,
+        ],
+        "ru",
+        Some("Bearer"),
+    )
+    .await;
+    let yt = device(addr, None);
+    for _ in 0..4 {
+        assert!(matches!(
+            yt.get_tv_playlists(None).await,
+            Err(Error::Format("pagination.continuation"))
+        ));
+    }
+    assert_eq!(yt.get_tv_playlists(None).await.unwrap().len(), 2);
+    let calls = server.await.unwrap();
+    for i in [4, 6] {
+        assert_eq!(calls[i].1["continuation"], "next");
+    }
+}

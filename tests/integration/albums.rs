@@ -108,9 +108,8 @@ pub(super) fn album_page(item: Value) -> String {
 async fn album_tracks_inherit_the_artist_and_keep_their_position() {
     let mut item = track("Song");
     let row = &mut item["musicResponsiveListItemRenderer"];
-    row["index"] = json!({"runs":[{"text":"7"}]});
-    row["fixedColumns"] =
-        json!([{"musicResponsiveListItemFixedColumnRenderer":{"text":{"simpleText":"2:03"}}}]);
+    row["index"] = json!({"simpleText":"7"});
+    row["fixedColumns"] = json!([{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"2:"},{"text":"03"}]}}}]);
     let (yt, server) = mock(&[&album_page(item)]).await;
     let album = yt.get_album("MPRE123").await.unwrap();
     assert_eq!(album.title.as_deref(), Some("Album"));

@@ -64,7 +64,7 @@ async fn monthly_listeners_keep_the_full_display_text() {
     let page = |count: Value| {
         let mut page = sections(json!([]));
         page["header"] = json!({"musicImmersiveHeaderRenderer":{
-            "title":{"runs":[{"text":"Artist"}]}, "monthlyListenerCount":count
+            "title":{"runs":[{"text":"Artist"}]}, "monthlyListenerCount":count,"subscriptionButton":{"subscribeButtonRenderer":{"subscriberCountText":{"runs":[{"text":"10"},{"text":"K"}]}}}
         }});
         page.to_string()
     };
@@ -81,6 +81,7 @@ async fn monthly_listeners_keep_the_full_display_text() {
     ] {
         let artist = yt.get_artist("UC1").await.unwrap();
         assert_eq!(artist.monthly_listeners.as_deref(), Some(label));
+        assert_eq!(artist.subscribers.as_deref(), Some("10K"));
     }
     server.await.unwrap();
 }

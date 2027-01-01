@@ -100,7 +100,15 @@ async fn signed_home_and_artist_preferences() {
     let taste = json!({"contents":{"tastebuilderRenderer":{"contents":[{"tastebuilderItemListRenderer":{"contents":[
         {"tastebuilderItemRenderer":{"title":{"runs":[{"text":"A"}]},"selectionFormValue":"a","impressionFormValue":"i"}}
     ]}}]}}}).to_string();
-    let (yt, server) = signed(&[&info, &taste, "{}", FIRST]).await;
+    let (yt, server) = signed(&[
+        &info,
+        &taste,
+        "{}",
+        r#"{"status":"STATUS_FAILED"}"#,
+        r#"{"status":"OTHER"}"#,
+        FIRST,
+    ])
+    .await;
     let account = yt.get_account_info().await.unwrap();
     assert_eq!(account.account_name, "Account");
     assert_eq!(account.account_photo_url, "photo");
@@ -111,6 +119,14 @@ async fn signed_home_and_artist_preferences() {
         Err(Error::Invalid("unknown artist"))
     ));
     yt.set_tasteprofile(&["A"], Some(&profile)).await.unwrap();
+    assert!(matches!(
+        yt.set_tasteprofile(&["A"], Some(&profile)).await,
+        Err(Error::Rejected)
+    ));
+    assert!(matches!(
+        yt.set_tasteprofile(&["A"], Some(&profile)).await,
+        Err(Error::UnknownOutcome)
+    ));
     assert_eq!(yt.get_home(1).await.unwrap().len(), 2);
     let calls = server.await.unwrap();
     assert_eq!(
@@ -176,7 +192,7 @@ async fn library_lists_orders_and_empty_pages() {
     let artists = sections(json!([{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{
         "navigationEndpoint":{"browseEndpoint":{"browseId":"UC1","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"FUTURE_CHANNEL"}}}},
         "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist"}]}}},
-        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"15 songs"}]}}}]
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"1"},{"text":"5 songs"}]}}}]
     }}]}}])).to_string();
     let none = sections(json!([])).to_string();
     let (yt, server) = signed(&[
@@ -486,8 +502,7 @@ async fn personal_requests_fail_before_network_when_unauthorized() {
 async fn personal_upload_details_and_deletion() {
     let mut song = track("Upload");
     let v = &mut song["musicResponsiveListItemRenderer"];
-    v["fixedColumns"] =
-        json!([{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"2:13"}]}}}]);
+    v["fixedColumns"] = json!([{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"2:"},{"text":"13"}]}}}]);
     let command = json!({"musicDeletePrivatelyOwnedEntityCommand":{"entityId":"entity"}});
     let confirm =
         json!({"confirmDialogRenderer":{"confirmButton":{"buttonRenderer":{"command":command}}}});
@@ -1641,5 +1656,28 @@ async fn split_titles_keep_the_full_text_and_playlist_ids_across_views() {
         assert_eq!(p.title.as_deref(), Some("Road trip"));
         assert_eq!(p.playlist_id.as_deref(), Some("PL1"));
     }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn account_fields_accept_split_and_simple_text() {
+    let data = |field: Value| {
+        let header = json!({"accountName":field,"channelHandle":field,"accountPhoto":{"thumbnails":[{"url":"photo"}]}});
+        json!({"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":{"activeAccountHeaderRenderer":header}}}}}]}).to_string()
+    };
+    let split = data(json!({"runs":[{"text":"Part "},{"text":"Two"}]}));
+    let simple = data(json!({"simpleText":"Solo"}));
+    let blank = data(json!({"simpleText":" "}));
+    let (yt, server) = signed(&[&split, &simple, &simple, &blank]).await;
+    for expected in ["Part Two", "Solo"] {
+        let info = yt.get_account_info().await.unwrap();
+        assert_eq!(info.account_name, expected);
+        assert_eq!(info.channel_handle.as_deref(), Some(expected));
+    }
+    assert_eq!(yt.check_session().await.unwrap(), AccessKind::Browser);
+    assert!(matches!(
+        yt.get_account_info().await,
+        Err(Error::Format("account.name"))
+    ));
     server.await.unwrap();
 }

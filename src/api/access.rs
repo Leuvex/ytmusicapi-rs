@@ -142,7 +142,7 @@ impl YTMusic {
     }
 
     /// Reads playlist tiles on the selected TV library tab. Titles and artwork may be absent.
-    /// Does not fall back to owned-only Data API results.
+    /// Does not fall back to owned-only Data API results. Malformed continuations return [`Error::Format`].
     pub async fn get_tv_playlists(&self, limit: Option<usize>) -> Result<Vec<Playlist>> {
         self.require_auth()?;
         if !self.get_capabilities().tv_playlists {
@@ -174,10 +174,8 @@ impl YTMusic {
                 &data["continuationContents"]["gridContinuation"]
             };
             let items = grid["items"].as_array().ok_or(Error::Format("tv.items"))?;
+            let (items, next) = crate::page::checked_rows(grid, items)?;
             for item in items {
-                if item.get("continuationItemRenderer").is_some() {
-                    continue;
-                }
                 let tile = item.get("tileRenderer").ok_or(Error::Format("tv.tile"))?;
                 let Some(id) = tile["onSelectCommand"]["browseEndpoint"]["browseId"]
                     .as_str()
@@ -198,14 +196,12 @@ impl YTMusic {
             if out.len() >= limit.unwrap_or(usize::MAX) {
                 break;
             }
-            let Some(next) =
-                crate::page::playlist_token(items).or_else(|| crate::page::next_token(grid))
-            else {
+            let Some(next) = next else {
                 break;
             };
-            crate::page::check_continuation(&seen, next, self.page_limit)?;
-            body = json!({"continuation":next});
-            seen.insert(next.to_owned());
+            crate::page::check_continuation(&seen, &next.token, self.page_limit)?;
+            body = json!({"continuation":next.token});
+            seen.insert(next.token);
         }
         Ok(out)
     }
