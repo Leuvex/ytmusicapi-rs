@@ -179,15 +179,24 @@ impl YTMusic {
         Err(Error::UnknownOutcome)
     }
 
-    // Serialize the final check, write and read-back, including callers with an older preview.
+    async fn source_matches(&self, plan: &PlaylistSync) -> Result<bool> {
+        let source = self.snapshot(&plan.source, false).await?;
+        if !plan.changes.remove.is_empty() && source.track_count.is_none() {
+            return Err(Error::Format("playlist.incomplete"));
+        }
+        Ok(ids(&source.tracks)? == plan.wanted)
+    }
+
+    // Keep the final reads, write and verification under the same client lock.
     async fn checked_edit<'a>(
         &self,
         id: &str,
         before: &[PlaylistEntry],
         expected: impl Iterator<Item = &'a PlaylistEntry>,
         added: &[&str],
+        plan: Option<&PlaylistSync>,
         request: impl Future<Output = Result<PlaylistEdit>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut pending = self.playlist_edits.lock().await;
         let fresh = self.snapshot(id, true).await?;
         if entries(&fresh.tracks)? != before {
@@ -198,6 +207,12 @@ impl YTMusic {
             return Err(Error::Format("playlist.incomplete"));
         }
         drop(fresh);
+        // The source may have changed while fetching the target.
+        if let Some(plan) = plan
+            && !self.source_matches(plan).await?
+        {
+            return Err(Error::Invalid("stale playlist plan"));
+        }
         if let Some(counts) = pending.get(id) {
             let mut remaining = counts.clone();
             for entry in before {
@@ -209,6 +224,9 @@ impl YTMusic {
                 return Err(Error::UnknownOutcome);
             }
             pending.remove(id);
+        }
+        if added.is_empty() && expected.iter().copied().eq(before) {
+            return Ok(true);
         }
         if !added.is_empty() {
             // Reserve before sending: dropping the future can also leave an uncertain write.
@@ -242,7 +260,16 @@ impl YTMusic {
             return Err(Error::UnknownOutcome);
         }
         pending.remove(id);
-        Ok(())
+        if let Some(plan) = plan
+            && plan.changes.add.is_empty()
+            && plan.changes.remove.is_empty()
+        {
+            return self
+                .source_matches(plan)
+                .await
+                .map_err(|_| Error::UnknownOutcome);
+        }
+        Ok(true)
     }
 
     async fn append_checked(
@@ -250,7 +277,7 @@ impl YTMusic {
         id: &str,
         before: &[PlaylistEntry],
         missing: &[&str],
-        repeats: bool,
+        plan: Option<&PlaylistSync>,
     ) -> Result<()> {
         if missing.is_empty() {
             return Ok(());
@@ -263,9 +290,11 @@ impl YTMusic {
             before,
             before.iter(),
             missing,
-            self.add_playlist_items(id, missing, None, repeats),
+            plan,
+            self.add_playlist_items(id, missing, None, plan.is_some()),
         )
         .await
+        .map(|_| ())
     }
 
     /// Adds each absent ID once to an owned playlist. Returns the verified additions in order.
@@ -294,7 +323,7 @@ impl YTMusic {
             .copied()
             .filter(|&id| known.insert(id))
             .collect();
-        self.append_checked(id, &entries(&tracks)?, &missing, false)
+        self.append_checked(id, &entries(&tracks)?, &missing, None)
             .await?;
         Ok(missing.into_iter().map(str::to_owned).collect())
     }
@@ -335,7 +364,7 @@ impl YTMusic {
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        self.append_checked(&plan.target, &plan.current, &missing, true)
+        self.append_checked(&plan.target, &plan.current, &missing, Some(&plan))
             .await?;
         Ok(plan.changes.add)
     }
@@ -385,9 +414,11 @@ impl YTMusic {
             &all,
             remaining,
             &[],
+            None,
             self.remove_playlist_items(id, selected),
         )
         .await
+        .map(|_| ())
     }
 
     /// Applies a complete permutation of an owned playlist. At most 100 moves per call.
@@ -395,7 +426,7 @@ impl YTMusic {
         self.require_auth()?;
         let id = playlist_key(id)?;
         let current = entries(&self.snapshot(id, true).await?.tracks)?;
-        self.reorder(id, &current, order).await
+        self.reorder(id, &current, order, None).await.map(|_| ())
     }
 
     async fn reorder(
@@ -403,7 +434,8 @@ impl YTMusic {
         id: &str,
         before: &[PlaylistEntry],
         order: &[PlaylistEntry],
-    ) -> Result<()> {
+        plan: Option<&PlaylistSync>,
+    ) -> Result<bool> {
         if before.len() != order.len() {
             return Err(Error::Invalid("playlist order length"));
         }
@@ -423,17 +455,18 @@ impl YTMusic {
             actions.push(json!({"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":entry.set_video_id,"movedSetVideoIdSuccessor":current[i].set_video_id}));
             current[i..=i + offset].rotate_right(1);
         }
-        if actions.is_empty() {
-            return Ok(());
+        if actions.is_empty() && plan.is_none() {
+            return Ok(true);
         }
-        self.checked_edit(id, before, order.iter(), &[], async {
+        self.checked_edit(id, before, order.iter(), &[], plan, async {
             self.update_playlist(id, actions).await.map(edit_result)
         })
         .await
     }
 
     /// Applies one reviewed stage: additions, removals, or reordering, in that order.
-    /// Returns true when synchronized. On false inspect a fresh plan before continuing.
+    /// Returns true when the last verified target matches the rechecked source. Reads and writes
+    /// are not atomic. On false inspect a fresh plan before continuing, even after reordering.
     /// Refuses stale plans, removal of over ten entries or more than half the target.
     pub async fn sync_playlists(&self, plan: &PlaylistSync) -> Result<bool> {
         let fresh = self.plan_playlist_sync(&plan.source, &plan.target).await?;
@@ -448,7 +481,7 @@ impl YTMusic {
         check_removal(diff.remove.len(), fresh.current.len())?;
         if !diff.add.is_empty() {
             let missing = diff.add.iter().map(String::as_str).collect::<Vec<_>>();
-            self.append_checked(id, &fresh.current, &missing, true)
+            self.append_checked(id, &fresh.current, &missing, Some(&fresh))
                 .await?;
             return Ok(false);
         }
@@ -464,6 +497,7 @@ impl YTMusic {
                 &fresh.current,
                 remaining,
                 &[],
+                Some(&fresh),
                 self.remove_playlist_items(id, &remove),
             )
             .await?;
@@ -475,7 +509,6 @@ impl YTMusic {
             .flatten()
             .map(|&i| fresh.current[i].clone())
             .collect::<Vec<_>>();
-        self.reorder(id, &fresh.current, &order).await?;
-        Ok(true)
+        self.reorder(id, &fresh.current, &order, Some(&fresh)).await
     }
 }

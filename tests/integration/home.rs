@@ -83,7 +83,7 @@ async fn stops_on_an_empty_page_or_a_cycle() {
     let empty = page(json!([]));
     let cycle = page(json!([{"musicCarouselShelfRenderer":{"contents":[]}}]));
     let (yt, server) = mock(&[FIRST, &empty, FIRST, &cycle, FIRST, "{}"]).await;
-    assert_eq!(yt.get_home(20).await.unwrap().len(), 2);
+    assert!(matches!(yt.get_home(20).await, Err(Error::PaginationLoop)));
     assert!(matches!(yt.get_home(20).await, Err(Error::PaginationLoop)));
     assert!(matches!(yt.get_home(20).await, Err(Error::Format(_))));
     server.await.unwrap();

@@ -150,7 +150,7 @@ async fn copy_is_private_and_merge_preserves_repeats() {
     let a = page("PL1", &[("a", "1"), ("a", "2")]);
     let b = page("PL2", &[("a", "3")]);
     let c = page("PL2", &[("a", "3"), ("a", "4")]);
-    let (yt, server) = signed(&[r#"{"playlistId":"PLnew"}"#, &a, &b, &b, OK, &c]).await;
+    let (yt, server) = signed(&[r#"{"playlistId":"PLnew"}"#, &a, &b, &b, &a, OK, &c]).await;
     assert_eq!(yt.copy_playlist("VLPL1", "copy").await.unwrap(), "PLnew");
     assert_eq!(yt.merge_playlists("PL1", "PL2").await.unwrap(), ["a"]);
     let calls = server.await.unwrap();
@@ -166,9 +166,9 @@ async fn sync_requires_new_preview_between_stages() {
     let removed = page("PL2", &[("a", "3"), ("b", "5")]);
     let ordered = page("PL2", &[("b", "5"), ("a", "3")]);
     let (yt, server) = signed(&[
-        &source, &before, &source, &before, &before, OK, &added, &source, &added, &source, &added,
-        &added, OK, &removed, &source, &removed, &source, &removed, &removed, OK, &ordered,
-        &source, &ordered, &source, &ordered,
+        &source, &before, &source, &before, &before, &source, OK, &added, &source, &added, &source,
+        &added, &added, &source, OK, &removed, &source, &removed, &source, &removed, &removed,
+        &source, OK, &ordered, &source, &source, &ordered, &source, &ordered, &ordered, &source,
     ])
     .await;
     for done in [false, false, true, true] {
@@ -417,4 +417,81 @@ async fn cancelled_add_cannot_be_replayed() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn changed_source_blocks_every_sync_stage() {
+    let target = page("PL2", &[("a", "3"), ("b", "4")]);
+    let changed = page("PL1", &[("a", "1"), ("b", "2"), ("c", "5")]);
+    for source in [
+        page("PL1", &[("a", "1")]),
+        page("PL1", &[("b", "2"), ("a", "1")]),
+        page("PL1", &[("a", "1"), ("b", "2"), ("b", "6")]),
+        page("PL1", &[("a", "1"), ("b", "2")]),
+    ] {
+        // The source changes while the target is being fetched.
+        let (yt, server) = signed(&[&source, &target, &source, &target, &target, &changed]).await;
+        let plan = yt.plan_playlist_sync("PL1", "PL2").await.unwrap();
+        assert!(matches!(
+            yt.sync_playlists(&plan).await,
+            Err(Error::Invalid("stale playlist plan"))
+        ));
+        let calls = server.await.unwrap();
+        assert!(calls.iter().all(|(_, body)| body.get("actions").is_none()));
+        assert_eq!(calls[5].1["browseId"], "VLPL1");
+    }
+}
+
+#[tokio::test]
+async fn source_change_during_reorder_requires_a_new_plan() {
+    let source = page("PL1", &[("b", "1"), ("a", "2")]);
+    let changed = page("PL1", &[("b", "1"), ("a", "2"), ("c", "5")]);
+    let before = page("PL2", &[("a", "3"), ("b", "4")]);
+    let after = page("PL2", &[("b", "4"), ("a", "3")]);
+    let (yt, server) = signed(&[
+        &source, &before, &source, &before, &before, &source, OK, &after, &changed,
+    ])
+    .await;
+    let plan = yt.plan_playlist_sync("PL1", "PL2").await.unwrap();
+    assert!(!yt.sync_playlists(&plan).await.unwrap());
+    let calls = server.await.unwrap();
+    assert_eq!(
+        calls[6].1["actions"][0]["action"],
+        "ACTION_MOVE_VIDEO_BEFORE"
+    );
+    assert_eq!(calls[8].1["browseId"], "VLPL1");
+}
+
+#[tokio::test]
+async fn absent_track_rows_cannot_hide_a_nonempty_playlist() {
+    let mut data: Value = serde_json::from_str(&page("PL1", &[("a", "1")])).unwrap();
+    *data.pointer_mut(SHELF).unwrap() = json!({});
+    let bad = data.to_string();
+    let mut empty: Value = serde_json::from_str(&page("PL1", &[])).unwrap();
+    *empty.pointer_mut(SHELF).unwrap() = json!({});
+    let (yt, server) = signed(&[&bad, &bad, &bad, &bad, &empty.to_string()]).await;
+    assert!(matches!(
+        yt.get_playlist("PL1", Default::default()).await,
+        Err(Error::Format(_))
+    ));
+    assert!(matches!(
+        yt.get_playlist_page("PL1").await,
+        Err(Error::Format(_))
+    ));
+    assert!(matches!(
+        yt.get_playlist_with_report("PL1", Default::default()).await,
+        Err(Error::Format(_))
+    ));
+    assert!(matches!(
+        yt.plan_playlist_sync("PL1", "PL2").await,
+        Err(Error::Format(_))
+    ));
+    assert!(
+        yt.get_playlist("PL1", Default::default())
+            .await
+            .unwrap()
+            .tracks
+            .is_empty()
+    );
+    server.await.unwrap();
 }

@@ -221,7 +221,7 @@ impl YTMusic {
         let page = self
             .search_results(query, options, None, mode.clone())
             .await?;
-        Ok(mode.finish(page.items))
+        mode.finish(page.items)
     }
 
     /// Returns results and any proposed or applied spelling correction in one request sequence.

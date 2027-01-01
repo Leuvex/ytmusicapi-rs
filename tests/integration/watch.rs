@@ -533,3 +533,53 @@ async fn bounded_batches_preserve_positions_and_stop_on_rate_limit() {
     assert_eq!(yt.read_stats().requests, 2);
     assert_eq!(server.await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn null_unplayable_text_keeps_tracks_and_unlinked_artist_names() {
+    let row = |id: &str, run: Value| {
+        json!({"playlistPanelVideoRenderer":{
+            "videoId":id,"unplayableText":null,"longBylineText":{"runs":[run]}
+        }})
+    };
+    let data = radio_page(
+        json!([]),
+        json!([
+            row("a",json!({"text":"Review 2024"})),
+            {"playlistPanelVideoRenderer":{"videoId":"bad","unplayableText":{"simpleText":"Unavailable"}}},
+            {"playlistPanelVideoWrapperRenderer":{"primaryRenderer":row("b", json!({"text":"Review 2024","navigationEndpoint":{"browseEndpoint":{"browseId":"UC123"}}}))}},
+            row("c",json!({"text":"Maroon 5"})),
+            row("d",json!({"text":"2024 views"})),
+            row("e",json!({"text":"조회수 123회"})),
+            row("f",json!({"text":"12 млн просмотров"})),
+            row("g",json!({"text":"123回視聴"})),
+            row("h",json!({"text":"The View 2024"})),
+            row("i",json!({"text":"1万回視聴"}))
+        ]),
+        json!([]),
+    );
+    let (yt, server) = mock(&[&data]).await;
+    let tracks = yt
+        .get_watch_playlist(WatchOptions {
+            video_id: Some("seed"),
+            radio: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .tracks;
+    assert_eq!(tracks.len(), 9);
+    for (track, name) in tracks
+        .iter()
+        .zip(["Review 2024", "Review 2024", "Maroon 5"])
+    {
+        assert_eq!(track.artists[0].name.as_deref(), Some(name));
+        assert!(track.views.is_none());
+    }
+    assert_eq!(tracks[3].views.as_deref(), Some("2024"));
+    assert_eq!(tracks[4].views.as_deref(), Some("123회"));
+    assert_eq!(tracks[5].views.as_deref(), Some("12 млн"));
+    assert_eq!(tracks[6].views.as_deref(), Some("123回視聴"));
+    assert_eq!(tracks[7].artists[0].name.as_deref(), Some("The View 2024"));
+    assert_eq!(tracks[8].views.as_deref(), Some("1万回視聴"));
+    server.await.unwrap();
+}

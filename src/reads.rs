@@ -36,11 +36,36 @@ pub struct ReadStats {
     pub rate_limits: u64,
     pub shared: u64,
     pub cache_hits: u64,
-    /// Most recent valid Retry-After, in seconds when received.
+    /// Most recent valid Retry-After, in seconds when received. Later missing or invalid
+    /// headers leave this statistic intact and never reuse it as a delay.
     pub retry_after_seconds: Option<u64>,
 }
 
 type Slot = Arc<OnceCell<(Instant, Result<Album>)>>;
+
+// Counters and cached reads can be discarded. Never reuse a partially updated cache.
+fn lock_or_reset<T: Default>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(|error| {
+        let mut guard = error.into_inner();
+        *guard = T::default();
+        state.clear_poison();
+        guard
+    })
+}
+
+#[test]
+fn poisoned_cache_is_discarded_once() {
+    let cache = Mutex::new(vec![1]);
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = cache.lock().unwrap();
+        panic!("interrupted update");
+    });
+    let mut guard = lock_or_reset(&cache);
+    assert!(guard.is_empty());
+    guard.push(2);
+    drop(guard);
+    assert_eq!(*lock_or_reset(&cache), [2]);
+}
 
 // The initiating caller keeps the original non-Clone transport or decoder error.
 fn shared_error(error: &Error) -> Error {
@@ -86,7 +111,7 @@ impl YTMusic {
     }
     /// Returns aggregate read counters for this client.
     pub fn read_stats(&self) -> ReadStats {
-        *self.reads.stats.lock().unwrap()
+        *lock_or_reset(&self.reads.stats)
     }
 
     pub(crate) fn batch_parallelism(&self) -> usize {
@@ -94,7 +119,7 @@ impl YTMusic {
     }
     /// Evicts cached albums and detaches pending lookups without cancelling active callers.
     pub fn clear_cache(&self) {
-        self.reads.albums.lock().unwrap().clear()
+        lock_or_reset(&self.reads.albums).clear()
     }
 
     pub(crate) async fn shared_album(
@@ -104,13 +129,13 @@ impl YTMusic {
     ) -> Result<Album> {
         let ttl = self.reads.policy.album_ttl;
         let slot = {
-            let mut slots = self.reads.albums.lock().unwrap();
+            let mut slots = lock_or_reset(&self.reads.albums);
             slots.retain(|_, cell| match cell.get() {
                 Some((when, value)) => value.is_ok() && when.elapsed() < ttl,
                 None => Arc::strong_count(cell) > 1,
             });
             if let Some(cell) = slots.get(id) {
-                let mut stats = self.reads.stats.lock().unwrap();
+                let mut stats = lock_or_reset(&self.reads.stats);
                 if cell.initialized() {
                     stats.cache_hits += 1;
                 } else {
@@ -146,7 +171,7 @@ impl YTMusic {
             })
             .await;
         if ttl.is_zero() || result.1.is_err() {
-            let mut slots = self.reads.albums.lock().unwrap();
+            let mut slots = lock_or_reset(&self.reads.albums);
             if slots.get(id).is_some_and(|other| Arc::ptr_eq(other, &slot)) {
                 slots.remove(id);
             }
@@ -190,7 +215,7 @@ impl YTMusic {
                 return Err(Error::Io(std::io::ErrorKind::TimedOut.into()));
             }
             {
-                let mut stats = self.reads.stats.lock().unwrap();
+                let mut stats = lock_or_reset(&self.reads.stats);
                 stats.requests += 1;
                 if attempt > 1 {
                     stats.retries += 1;
@@ -207,11 +232,13 @@ impl YTMusic {
                             next = None;
                         }
                     }
-                    let mut stats = self.reads.stats.lock().unwrap();
+                    let mut stats = lock_or_reset(&self.reads.stats);
                     if status == 429 {
                         stats.rate_limits += 1;
                     }
-                    stats.retry_after_seconds = delay;
+                    if delay.is_some() {
+                        stats.retry_after_seconds = delay;
+                    }
                 }
             }
             let result = match response {

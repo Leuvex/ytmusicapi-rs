@@ -233,7 +233,15 @@ pub(crate) fn views(text: &str) -> Option<&str> {
         "觀看",
     ]
     .iter()
-    .any(|word| label.contains(word))
+    .any(|word| {
+        label.match_indices(word).any(|(i, _)| {
+            let before = &label[..i];
+            // A count can precede its label or follow a localized prefix (e.g. 조회수 123회).
+            before.is_empty()
+                || (before.contains(char::is_numeric)
+                    && (before.ends_with(char::is_whitespace) || !word.is_ascii()))
+        })
+    })
     .then_some(count)
 }
 

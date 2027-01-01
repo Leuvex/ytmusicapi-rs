@@ -75,6 +75,7 @@ async fn retry_budget_handles_dates_seconds_and_permanent_errors() {
     assert!(matches!(read().await, Err(Error::Http(500))));
     assert!(matches!(read().await, Err(Error::Http(429))));
     let stats = yt.read_stats();
+    assert_eq!(stats.retry_after_seconds, Some(3600));
     assert_eq!(
         (stats.requests, stats.retries, stats.rate_limits),
         (7, 2, 3)

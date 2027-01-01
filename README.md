@@ -47,18 +47,18 @@
 
 Use **Rust 1.89 or newer**. The Cargo package is `ytmusic-client`; import it as `ytmusicapi` in Rust.
 
-To use Git tag `v1.4.0`, add these dependencies to your app's `Cargo.toml`:
+Add the crates.io package and Tokio to your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.4.0" }
+ytmusic-client = "1.4.1"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
-Once 1.4.0 is available on crates.io, you can replace the `ytmusic-client` line with:
+To use the Git tag instead, replace the `ytmusic-client` line with:
 
 ```toml
-ytmusic-client = "1.4.0"
+ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.4.1" }
 ```
 
 For a local checkout next to your app, use `ytmusic-client = { path = "../ytmusicapi-rs" }`.

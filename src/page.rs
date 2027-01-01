@@ -224,15 +224,9 @@ impl Cursor {
         if let Some(used) = self.token.take() {
             self.seen.insert(used);
         }
-        // Even an empty page can advance. A repeated playlist cursor is unsafe for edits.
-        if playlist
-            || tracks
-            || !items.is_empty()
-            || next.as_ref().is_some_and(|t| !self.seen.contains(t))
-        {
-            self.kind = kind;
-            self.token = next;
-        }
+        // Empty pages can advance or loop just like nonempty pages.
+        self.kind = kind;
+        self.token = next;
         Ok(items)
     }
 }

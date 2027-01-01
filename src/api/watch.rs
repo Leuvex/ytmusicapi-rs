@@ -167,8 +167,8 @@ impl YTMusic {
         Ok(tracks)
     }
 
-    /// Loads a queue from a video ID, a playlist ID or both. Skips unavailable tracks. The
-    /// optional `lyrics` and `related` IDs link to other pages.
+    /// Loads a queue from a video ID, a playlist ID or both. A null `unplayableText` keeps the track;
+    /// a non-null marker skips it. The optional `lyrics` and `related` IDs link to other pages.
     pub async fn get_watch_playlist(&self, options: WatchOptions<'_>) -> Result<Queue> {
         Ok(self.watch(options, None, false).await?.0)
     }
@@ -298,12 +298,11 @@ impl YTMusic {
             Page::Queue { radio }
         };
         let token = kind.token(panel);
-        let previous = std::sync::Mutex::new(positions(rows));
+        let mut tail = positions(rows);
         let mut pager = Pager::new(self, body, tracks);
         pager.follow(kind, token, move |rows| {
             let mut items = queue(rows)?;
             let mut next = positions(rows);
-            let mut tail = previous.lock().unwrap();
             let max = tail.len().min(next.len()).min(24);
             let overlap = (1..=max)
                 .rev()
@@ -344,7 +343,7 @@ fn queue_video(row: &Value) -> Option<&Value> {
         .get("primaryRenderer")
         .unwrap_or(row);
     let data = primary.get("playlistPanelVideoRenderer")?;
-    data.get("unplayableText").is_none().then_some(data)
+    data["unplayableText"].is_null().then_some(data)
 }
 
 fn queue(rows: &[Value]) -> Result<Vec<Track>> {

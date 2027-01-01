@@ -685,13 +685,28 @@ async fn playlist_cover_upload_then_removal_only_change_the_image() {
     let blob = r#"{"encryptedBlobId":"image"}"#;
     let updated = r#"{"newHeader":{"musicResponsiveHeaderRenderer":{"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"cover"}]}}}}}}"#;
     let ok = r#"{"status":"STATUS_SUCCEEDED"}"#;
-    let (yt, server) = signed(&["image-slot", blob, ok, ok, ok, "image-alt", blob, updated]).await;
+    let (yt, server) = signed(&[
+        "image-slot",
+        blob,
+        ok,
+        ok,
+        ok,
+        "image-alt",
+        blob,
+        updated,
+        updated,
+    ])
+    .await;
     yt.set_playlist_thumbnail("VLPL1", file.path())
         .await
         .unwrap();
     yt.remove_playlist_thumbnail("PL1").await.unwrap();
     yt.remove_playlist_thumbnail("VLPL1").await.unwrap();
     yt.set_playlist_thumbnail("PL1", file.path()).await.unwrap();
+    assert!(matches!(
+        yt.remove_playlist_thumbnail("PL1").await,
+        Err(Error::UnknownOutcome)
+    ));
     let calls = server.await.unwrap();
     let url = "/playlist_image_upload/playlist_custom_thumbnail";
     assert_eq!(calls[0].0, url);
@@ -1339,4 +1354,67 @@ async fn playlist_report_preserves_tracks_after_failed_optional_reads() {
         (0, 1, Some("unavailable row"))
     );
     assert_eq!(server.await.unwrap().len(), 13);
+}
+
+#[tokio::test]
+async fn creation_requires_a_valid_id_and_no_conflicting_status() {
+    let (yt, server) = signed(&[
+        r#"{"status":"STATUS_FAILED","playlistId":"PL1"}"#,
+        r#"{"status":"DENIED","playlistId":"PL2"}"#,
+        r#"{"status":"STATUS_SUCCEEDED"}"#,
+        r#"{"status":"FUTURE","playlistId":"PL3"}"#,
+        r#"{"status":false,"playlistId":"PL3"}"#,
+        r#"{"status":"STATUS_SUCCEEDED","playlistId":"PL4"}"#,
+        r#"{"playlistId":"PL5"}"#,
+    ])
+    .await;
+    let create = || yt.create_playlist("Test", "", Default::default());
+    assert!(matches!(create().await, Err(Error::Rejected)));
+    assert!(matches!(
+        yt.copy_playlist("PL1", "copy").await,
+        Err(Error::Rejected)
+    ));
+    for _ in 0..3 {
+        assert!(matches!(create().await, Err(Error::UnknownOutcome)));
+    }
+    assert_eq!(create().await.unwrap(), "PL4");
+    assert_eq!(create().await.unwrap(), "PL5");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_only_header_does_not_imply_public_visibility() {
+    let page = |header: Value| {
+        json!({"contents":{"twoColumnBrowseResultsRenderer":{
+        "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[header]}}}}],
+        "secondaryContents":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":[]}}]}}
+    }}}).to_string()
+    };
+    let header = json!({"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Shared"}]}}});
+    let mut unlisted = header.clone();
+    unlisted["musicResponsiveHeaderRenderer"]["privacy"] = json!("UNLISTED");
+    let owned = json!({"musicEditablePlaylistDetailHeaderRenderer":{"playlistId":"PL1","header":header,
+        "editHeader":{"musicPlaylistEditHeaderRenderer":{"privacy":"PRIVATE"}}}});
+    let (yt, server) = mock(&[
+        &page(header),
+        &page(unlisted),
+        &page(owned),
+        &page(Value::Null),
+    ])
+    .await;
+    for (id, expected) in [
+        ("PL1", None),
+        ("PL1", Some(Visibility::Unlisted)),
+        ("PL1", Some(Visibility::Private)),
+        ("OLA1", None),
+    ] {
+        assert_eq!(
+            yt.get_playlist(id, Default::default())
+                .await
+                .unwrap()
+                .privacy(),
+            expected
+        );
+    }
+    server.await.unwrap();
 }

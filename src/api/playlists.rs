@@ -85,7 +85,8 @@ impl YTMusic {
     }
 
     /// Loads a playlist in order, including repeated tracks. The first page does not count against
-    /// `limit`. Keep each occurrence's `set_video_id` to edit it later.
+    /// `limit`. Keep each occurrence's `set_video_id` to edit it later. Missing track rows with a
+    /// positive track count return [`Error::Format`]. Read-only access does not imply public visibility.
     pub async fn get_playlist(&self, id: &str, options: PlaylistOptions) -> Result<Playlist> {
         self.read_playlist(id, options, Reading::Normal).await
     }
@@ -99,7 +100,7 @@ impl YTMusic {
     ) -> Result<ReadReport<Playlist>> {
         let mode = Reading::report();
         let data = self.read_playlist(id, options, mode.clone()).await?;
-        Ok(mode.finish(data))
+        mode.finish(data)
     }
 
     async fn read_playlist(
@@ -147,7 +148,6 @@ impl YTMusic {
         let mut result = if audio {
             Playlist {
                 owned: Some(false),
-                privacy: Some("PUBLIC".into()),
                 playlist_id: string(&shelf["targetId"]),
                 ..Default::default()
             }
@@ -175,7 +175,8 @@ impl YTMusic {
         }
         let rows = if shelf.is_object()
             && shelf.get("contents").is_none()
-            && (matches!(reading, Reading::Normal) || result.track_count == Some(0))
+            && (result.track_count == Some(0)
+                || (result.track_count.is_none() && matches!(reading, Reading::Normal)))
         {
             &[][..]
         } else {
@@ -310,7 +311,7 @@ fn header(first: &Value) -> Result<Playlist> {
             json!(buttons.iter().find_map(|b| playlist_id(
                 &b["musicPlayButtonRenderer"]["playNavigationEndpoint"]
             )));
-        result["privacy"] = "PUBLIC".into();
+        result["privacy"] = string(&header["privacy"]).into();
     }
     let skip = if owned { 4 } else { 2 };
     let mut meta = Track::default();
@@ -477,7 +478,11 @@ pub enum PlaylistMove {
 }
 
 fn confirm_edit(edit: &PlaylistEdit) -> Result<()> {
-    match edit.status() {
+    confirm_status(edit.status())
+}
+
+fn confirm_status(status: Option<ChangeStatus>) -> Result<()> {
+    match status {
         Some(ChangeStatus::Succeeded) => Ok(()),
         Some(ChangeStatus::Failed | ChangeStatus::Rejected | ChangeStatus::Denied) => {
             Err(Error::Rejected)
@@ -645,7 +650,8 @@ impl YTMusic {
     }
 
     /// Creates a private playlist by default. The title must be nonblank and contain no angle
-    /// brackets. HTML tags are stripped from the description. If the service omits the ID, check
+    /// brackets. HTML tags are stripped from the description. An explicit refusal overrides any
+    /// returned ID. If confirmation is ambiguous, check
     /// your playlists before retrying [`Error::UnknownOutcome`].
     pub async fn create_playlist(
         &self,
@@ -665,6 +671,9 @@ impl YTMusic {
             body["sourcePlaylistId"] = playlist_key(id)?.into();
         }
         let result = self.change("playlist/create", &body).await?;
+        if let Some(status) = result.get("status") {
+            confirm_status(status.as_str().map(ChangeStatus::from))?;
+        }
         string(&result["playlistId"])
             .filter(|id| valid_id(id))
             .ok_or(Error::UnknownOutcome)
@@ -690,45 +699,22 @@ impl YTMusic {
         check_cover_id(id)?;
         let image = cover_bytes(path.as_ref()).await?;
         let blob = self.upload_cover(image).await?;
-        self.apply_cover(
-            id,
-            json!({
-                "action":"ACTION_SET_CUSTOM_THUMBNAIL",
-                "addedCustomThumbnail":{
-                    "playlistScottyEncryptedBlobId":blob,
-                    "imageKey":cover_image_key()
-                }
-            }),
-        )
-        .await
-    }
-
-    /// Restores the default cover. Keep your own copy of the original image. Check the remote
-    /// state before retrying an unconfirmed removal.
-    pub async fn remove_playlist_thumbnail(&self, id: &str) -> Result<()> {
-        self.require_auth()?;
-        check_cover_id(id)?;
-        self.apply_cover(
-            id,
-            json!({
-                "action":"ACTION_REMOVE_CUSTOM_THUMBNAIL",
-                "deletedCustomThumbnail":cover_image_key()
-            }),
-        )
-        .await
-    }
-
-    async fn apply_cover(&self, id: &str, action: Value) -> Result<()> {
-        let result = self.update_playlist(id, vec![action]).await?;
-        match result["status"].as_str().map(ChangeStatus::from) {
-            Some(ChangeStatus::Succeeded) => return Ok(()),
-            Some(ChangeStatus::Failed | ChangeStatus::Rejected | ChangeStatus::Denied) => {
-                return Err(Error::Rejected);
-            }
-            Some(_) => return Err(Error::UnknownOutcome),
-            None => {}
+        let result = self
+            .update_playlist(
+                id,
+                vec![json!({
+                    "action":"ACTION_SET_CUSTOM_THUMBNAIL",
+                    "addedCustomThumbnail":{
+                        "playlistScottyEncryptedBlobId":blob,
+                        "imageKey":cover_image_key()
+                    }
+                })],
+            )
+            .await?;
+        if result.get("status").is_some() {
+            return confirm_status(result["status"].as_str().map(ChangeStatus::from));
         }
-        // Some edits return just the updated header.
+        // Some uploads return just the updated header.
         let thumbnail =
             find_object(&result["newHeader"], "thumbnail").ok_or(Error::UnknownOutcome)?;
         for key in ["musicThumbnailRenderer", "croppedSquareThumbnailRenderer"] {
@@ -740,6 +726,23 @@ impl YTMusic {
             }
         }
         Err(Error::UnknownOutcome)
+    }
+
+    /// Restores the default cover. Keep a copy of the original. A header alone does not confirm removal. On
+    /// [`Error::UnknownOutcome`], check the remote state before retrying.
+    pub async fn remove_playlist_thumbnail(&self, id: &str) -> Result<()> {
+        self.require_auth()?;
+        check_cover_id(id)?;
+        let result = self
+            .update_playlist(
+                id,
+                vec![json!({
+                    "action":"ACTION_REMOVE_CUSTOM_THUMBNAIL",
+                    "deletedCustomThumbnail":cover_image_key()
+                })],
+            )
+            .await?;
+        confirm_status(result["status"].as_str().map(ChangeStatus::from))
     }
 
     /// Accepts an invitation. Pass `list` from the invitation URL as `id` and `jct` as `token`.

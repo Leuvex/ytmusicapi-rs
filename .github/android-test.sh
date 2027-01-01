@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cargo runner for the two test binaries on a disposable Android emulator.
+# Cargo runner for the test binaries on a disposable Android emulator.
 set -euo pipefail
 
 binary=$1

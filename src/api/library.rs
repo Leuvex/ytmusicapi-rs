@@ -189,7 +189,7 @@ impl YTMusic {
                 |items| mode.rows(items, |rows| track_list(rows, TrackList::Regular)),
             )
             .await?;
-        Ok(mode.finish(songs))
+        mode.finish(songs)
     }
 
     /// Lists saved albums in the requested order. Pass `None` as the limit for all pages.
@@ -225,7 +225,7 @@ impl YTMusic {
                 |rows| mode.rows(rows, artists),
             )
             .await?;
-        Ok(mode.finish(items))
+        mode.finish(items)
     }
 
     /// Lists artists represented in the library. Use [`Self::get_library_subscriptions`] for
@@ -361,14 +361,6 @@ impl YTMusic {
                 previous = next.is_none().then_some(data);
             }
             let (items, next, tail) = best.ok_or(Error::Format("library page"))?;
-            if items.is_empty()
-                && tail.is_none()
-                && token.is_some()
-                && next == token
-                && !kind.verifying()
-            {
-                break;
-            }
             if let Some(tail) = tail {
                 boundary = tail;
             }

@@ -333,7 +333,7 @@ async fn special_playlists_and_episode_list() {
     let list = yt.get_episodes_playlist(None).await.unwrap();
     assert_eq!(list.episodes[0].title.as_deref(), Some("Episode"));
     assert_eq!(list.description.as_deref(), Some("My list"));
-    assert_eq!(list.privacy(), Some(Visibility::Public));
+    assert_eq!(list.privacy(), None);
     let (guest, public) = mock(&[&episodes]).await;
     assert_eq!(
         guest
@@ -1023,9 +1023,10 @@ async fn library_stops_on_empty_pages_and_rejects_repeated_tokens() {
         &page(json!([track("Two")])),
     ])
     .await;
-    let songs = yt.get_library_songs(None, false, None).await.unwrap();
-    assert_eq!(songs.len(), 1);
-    assert_eq!(songs[0].title.as_deref(), Some("One"));
+    assert!(matches!(
+        yt.get_library_songs(None, false, None).await,
+        Err(Error::PaginationLoop)
+    ));
     assert!(matches!(
         yt.get_library_songs(None, false, None).await,
         Err(Error::PaginationLoop)

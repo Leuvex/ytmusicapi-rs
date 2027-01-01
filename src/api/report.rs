@@ -29,24 +29,27 @@ impl Reading {
         Self::Report(Default::default())
     }
 
-    pub(super) fn finish<T>(self, value: T) -> ReadReport<T> {
+    pub(super) fn finish<T>(self, value: T) -> Result<ReadReport<T>> {
         let Self::Report(report) = self else {
             unreachable!()
         };
-        let state = std::mem::take(&mut *report.lock().unwrap());
-        ReadReport {
+        let state = std::mem::take(&mut *report.lock().map_err(|_| Error::Format("read report"))?);
+        Ok(ReadReport {
             value,
             skipped: state.skipped,
             first_issue: state.first_issue,
             extras_error: state.extras_error,
-        }
+        })
     }
 
     pub(super) fn extras_failed(&self, error: Error) -> Result<()> {
         let Self::Report(report) = self else {
             return Err(error);
         };
-        report.lock().unwrap().extras_error = Some(error);
+        report
+            .lock()
+            .map_err(|_| Error::Format("read report"))?
+            .extras_error = Some(error);
         Ok(())
     }
 
@@ -59,8 +62,9 @@ impl Reading {
     }
 
     pub(super) fn skip(&self, field: &'static str) {
-        if let Self::Report(report) = self {
-            let mut state = report.lock().unwrap();
+        if let Self::Report(report) = self
+            && let Ok(mut state) = report.lock()
+        {
             state.skipped += 1;
             state.first_issue.get_or_insert(field);
         }
@@ -100,4 +104,18 @@ impl Reading {
         }
         Ok(items)
     }
+}
+
+#[test]
+fn poisoned_diagnostics_cannot_return_a_successful_report() {
+    let mode = Reading::report();
+    let Reading::Report(state) = &mode else {
+        unreachable!()
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = state.lock().unwrap();
+        panic!("interrupted report");
+    }));
+    mode.skip("row");
+    assert!(matches!(mode.finish(()), Err(Error::Format("read report"))));
 }

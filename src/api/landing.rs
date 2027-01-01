@@ -133,7 +133,7 @@ impl YTMusic {
             .landing(json!({"browseId":LANDING}), mode.clone())
             .await?;
         page.fill(limit.unwrap_or(usize::MAX)).await?;
-        Ok(mode.finish(page.items))
+        mode.finish(page.items)
     }
 
     async fn landing(&self, body: Value, mode: Reading) -> Result<Pager<'_, Card>> {

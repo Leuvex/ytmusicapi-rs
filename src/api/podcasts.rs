@@ -148,7 +148,7 @@ impl YTMusic {
         let mut out = super::playlists::header_meta(header)?;
         out["owned"] = (!edit.is_null()).into();
         out["privacy"] = if edit.is_null() {
-            "PUBLIC".into()
+            string(&header["privacy"]).into()
         } else {
             edit["editHeader"]["musicPlaylistEditHeaderRenderer"]["privacy"].clone()
         };
