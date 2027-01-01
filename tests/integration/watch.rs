@@ -583,3 +583,84 @@ async fn null_unplayable_text_keeps_tracks_and_unlinked_artist_names() {
     assert_eq!(tracks[8].views.as_deref(), Some("1万回視聴"));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn radio_follows_regular_and_inline_tokens_with_or_without_filters() {
+    let first = radio_page(
+        json!([]),
+        json!([radio_track("A")]),
+        json!([{"nextContinuationData":{"continuation":"one"}}]),
+    );
+    let middle = json!({"continuationContents":{"playlistPanelContinuation":{
+        "contents":[radio_track("B"),more_rows("two")]
+    }}})
+    .to_string();
+    let end=json!({"continuationContents":{"playlistPanelContinuation":{"contents":[radio_track("C")]}}}).to_string();
+    let inline = radio_page(
+        json!([]),
+        json!([radio_track("B"), more_rows("two")]),
+        json!([]),
+    );
+    let (yt, server) = mock(&[&first, &middle, &end, &first, &middle, &end, &inline, &end]).await;
+    let opt = WatchOptions {
+        video_id: Some("seed"),
+        limit: 3,
+        ..Default::default()
+    };
+    let regular = yt.get_watch_playlist(opt).await.unwrap();
+    assert_eq!(regular.tracks.len(), 3);
+    let filtered = yt.get_watch_playlist_with_filters(opt).await.unwrap();
+    assert_eq!(regular.tracks, filtered.playlist.tracks);
+    let mut manual = yt.get_watch_playlist_page(opt).await.unwrap();
+    assert!(manual.has_next());
+    manual.load_all().await.unwrap();
+    assert_eq!(manual.items, regular.tracks[1..]);
+    let calls = server.await.unwrap();
+    for i in [1, 4] {
+        assert!(calls[i].0.ends_with("continuation=one"));
+    }
+    for i in [2, 5, 7] {
+        assert!(calls[i].0.ends_with("continuation=two"));
+        assert_eq!(calls[i].1["playlistId"], "RDAMVMseed");
+    }
+}
+
+#[tokio::test]
+async fn playlist_and_radio_select_their_own_tokens_and_reject_broken_pages() {
+    let both = radio_page(
+        json!([]),
+        json!([radio_track("A")]),
+        json!([
+            {"nextRadioContinuationData":{"continuation":"radio"}},
+            {"nextContinuationData":{"continuation":"playlist"}}
+        ]),
+    );
+    let end =
+        json!({"continuationContents":{"playlistPanelContinuation":{"items":[radio_track("B")]}}})
+            .to_string();
+    let broken = radio_page(
+        json!([]),
+        json!([radio_track("A")]),
+        json!([{"nextContinuationData":{}}]),
+    );
+    let (yt, server) = mock(&[&both, &end, &both, &end, &broken]).await;
+    let options = WatchOptions {
+        playlist_id: Some("PL1"),
+        limit: 2,
+        ..Default::default()
+    };
+    for radio in [false, true] {
+        let queue = yt
+            .get_watch_playlist(WatchOptions { radio, ..options })
+            .await
+            .unwrap();
+        assert_eq!(queue.tracks.len(), 2);
+    }
+    assert!(matches!(
+        yt.get_watch_playlist_page(options).await,
+        Err(Error::Format("pagination.continuation"))
+    ));
+    let calls = server.await.unwrap();
+    assert!(calls[1].0.ends_with("continuation=playlist"));
+    assert!(calls[3].0.ends_with("continuation=radio"));
+}

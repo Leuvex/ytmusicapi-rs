@@ -102,14 +102,12 @@ impl YTMusic {
         self.library(id, Collection::Uploads, limit, None, false, uploaded_tracks)
             .await
     }
-    /// Loads an uploaded album using its full browse ID.
+    /// Loads an uploaded album and all its track pages using its full browse ID.
     pub async fn get_library_upload_album(&self, id: &str) -> Result<Album> {
         self.require_auth()?;
         let data = self.browse(id).await?;
         let h = &data["header"]["musicDetailHeaderRenderer"];
-        let name = title(h)["text"]
-            .as_str()
-            .ok_or(Error::Format("upload.album.title"))?;
+        let name = text(&h["title"]).ok_or(Error::Format("upload.album.title"))?;
         let subtitle = &h["subtitle"]["runs"];
         let buttons = &h["menu"]["menuRenderer"]["topLevelButtons"];
         let mut out = json!({"title":name,"type":subtitle[0]["text"], "thumbnails":h["thumbnail"]["croppedSquareThumbnailRenderer"]["thumbnail"]["thumbnails"],
@@ -122,15 +120,25 @@ impl YTMusic {
             .iter()
             .find_map(|b| rating_before_toggle(&b["buttonRenderer"]["defaultServiceEndpoint"]))
             .into();
-        let tracks = uploaded_tracks(contents(
-            &section_list(&data)?["contents"][0]["musicShelfRenderer"],
-        )?)?;
+        let shelf = &section_list(&data)?["contents"][0]["musicShelfRenderer"];
+        let (rows, token) = crate::page::checked_rows(shelf, contents(shelf)?)?;
+        let mut tracks = uploaded_tracks(rows)?;
         let mut album: Album = parse(out, "upload.album")?;
         album_runs(
             &mut album,
             list(subtitle).get(2..).unwrap_or_default(),
             false,
         );
+        drop(data);
+        self.extend(
+            crate::page::Page::Shelf,
+            &json!({"browseId":id}),
+            token,
+            &mut tracks,
+            usize::MAX,
+            uploaded_tracks,
+        )
+        .await?;
         album.browse_id = Some(id.into());
         album.duration_seconds = Some(total_duration(&tracks));
         album.tracks = tracks;
@@ -294,7 +302,7 @@ fn uploaded_track(v: &Value) -> Result<Track> {
     Ok(Track {
         entity_id: Some(entity.to_owned()),
         video_id: Some(id.to_owned()),
-        title: string(&column(v, 0)[0]["text"]),
+        title: text(column_text(v, 0)),
         duration: length.map(str::to_owned),
         duration_seconds: length.and_then(duration),
         artists: list(column(v, 1)).iter().step_by(2).map(credit).collect(),

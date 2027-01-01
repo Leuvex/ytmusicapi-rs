@@ -11,7 +11,7 @@ use crate::{Album, Artist, Feedback, Playlist, PodcastSummary, Track, cards::par
 use crate::{
     Error, Pager, Result, YTMusic,
     content::*,
-    page::{Continuation, checked_next_token, checked_rows, continuation_rows},
+    page::{Continuation, checked_next_token, checked_rows, continuation_items},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -75,7 +75,9 @@ fn occurrence(row: &Value) -> Option<(&str, &str)> {
     let video = data["videoId"]
         .as_str()
         .or_else(|| edit?["removedVideoId"].as_str())
-        .or_else(|| column(row, 0)[0]["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())?;
+        .or_else(|| {
+            linked_run(column(row, 0))["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str()
+        })?;
     check_id(entry, "entry ID").ok()?;
     valid_id(video).then_some((entry, video))
 }
@@ -466,14 +468,15 @@ impl Collection {
                 None => return Ok((&[], None)),
             }
         } else {
-            return continuation_rows(
+            let (page, rows) = continuation_items(
                 data,
                 if grid {
                     "gridContinuation"
                 } else {
                     "musicShelfContinuation"
                 },
-            );
+            )?;
+            return checked_rows(page, rows);
         };
         let rows = shelf[if grid { "items" } else { "contents" }]
             .as_array()
@@ -508,7 +511,7 @@ pub(super) fn artists(items: &[Value]) -> Result<Vec<Artist>> {
         .map(|v| {
             let mut artist = Artist {
                 browse_id: Some(string(browse_id(v)).ok_or(Error::Format("artist.browseId"))?),
-                name: string(&column(v, 0)[0]["text"]),
+                name: text(column_text(v, 0)),
                 thumbnails: images(thumbnails(v)),
                 kind: match page_type(v) {
                     Some("MUSIC_PAGE_TYPE_USER_CHANNEL") => Some("channel".into()),

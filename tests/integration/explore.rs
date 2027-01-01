@@ -15,20 +15,22 @@ fn response(rows: Value) -> String {
 async fn mood_buttons_and_mixed_playlist_selection() {
     let buttons = response(
         json!([{"messageRenderer":{}},{"gridRenderer":{"header":{"gridHeaderRenderer":{"title":{"runs":[{"text":"Жанры"}]}}},
-        "items":[{"musicNavigationButtonRenderer":{"buttonText":{"runs":[{"text":"А"}]},
+        "items":[{"musicNavigationButtonRenderer":{"buttonText":{"runs":[{"text":"А"},{"text":"Б"}]},
             "clickCommand":{"browseEndpoint":{"params":"tag"}}}}]}}]),
     );
-    let (yt, server) = mock(&[&buttons, FIRST, FIRST]).await;
+    let (yt, server) = mock(&[&buttons, FIRST, NEXT, FIRST, NEXT]).await;
     assert_eq!(
         json!(yt.get_mood_categories().await.unwrap()),
-        json!({"Жанры":[{"title":"А","params":"tag"}]})
+        json!({"Жанры":[{"title":"АБ","params":"tag"}]})
     );
-    assert_eq!(yt.get_moods_genres("tag").await.unwrap().len(), 2);
+    assert_eq!(yt.get_moods_genres("tag").await.unwrap().len(), 4);
     let entries = yt.get_mood_playlists("tag").await.unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].playlist_id.as_deref(), Some("PL123"));
     let calls = server.await.unwrap();
     assert_eq!(calls[0].1["browseId"], "FEmusic_moods_and_genres");
+    assert!(calls[2].0.contains("continuation="));
+    assert!(calls[4].0.contains("continuation="));
     assert_eq!(calls[2].1["params"], "tag");
     assert_eq!(calls[2].1["browseId"], "FEmusic_moods_and_genres_category");
 }

@@ -11,7 +11,7 @@ use crate::{
 };
 use crate::{
     Error, Result, Section, YTMusic,
-    content::{check_id, images, list, mixed, text, title},
+    content::{check_id, images, list, mixed, text},
     page::contents,
 };
 use serde_json::{Value, json};
@@ -41,16 +41,14 @@ impl YTMusic {
         let mut others = Vec::new();
         for section in sections {
             let data = &section["dismissableDialogContentSectionRenderer"];
-            let name = title(data)["text"]
-                .as_str()
-                .ok_or(Error::Format("credits.title"))?;
+            let name = text(&data["title"]).ok_or(Error::Format("credits.title"))?;
             let names: Vec<_> = list(&data["subtitle"]["runs"])
                 .iter()
                 .step_by(2)
                 .map(|r| &r["text"])
                 .collect();
             let item = json!({"localized_title":name,"data":names});
-            if let Some(key) = self.labels.credit(name) {
+            if let Some(key) = self.labels.credit(&name) {
                 credits[key] = item;
             } else {
                 others.push(item);

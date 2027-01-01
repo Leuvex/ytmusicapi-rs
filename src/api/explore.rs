@@ -32,19 +32,24 @@ impl YTMusic {
             let Some(grid) = row.get("gridRenderer") else {
                 continue;
             };
-            let heading = title(&grid["header"]["gridHeaderRenderer"])["text"]
-                .as_str()
+            let heading = text(&grid["header"]["gridHeaderRenderer"]["title"])
                 .ok_or(Error::Format("moods.heading"))?;
-            result.insert(heading.to_owned(), categories(&grid["items"])?);
+            result.insert(heading, categories(&grid["items"])?);
         }
         Ok(result)
     }
 
-    /// Loads sections for a mood or genre using the parameters from [`Self::get_mood_categories`].
+    /// Loads all section pages for a mood or genre using the parameters from [`Self::get_mood_categories`].
     pub async fn get_moods_genres(&self, params: &str) -> Result<Vec<Section>> {
         let body = json!({"browseId":"FEmusic_moods_and_genres_category","params":params});
         let response = self.post("browse", &body, None).await?;
-        mixed(contents(section_list(&response)?)?)
+        let section = section_list(&response)?;
+        let (rows, token) = crate::page::feed_rows(section, contents(section)?)?;
+        let mut sections = mixed(rows)?;
+        drop(response);
+        self.extend(Page::Home, &body, token, &mut sections, usize::MAX, mixed)
+            .await?;
+        Ok(sections)
     }
 
     /// Collects just the playlists from a mood or genre page, preserving display order.
@@ -146,7 +151,7 @@ impl YTMusic {
 
 fn personal_mix(v: &Value) -> Option<Value> {
     if page_type(v)
-        .or_else(|| page_type(title(v)))
+        .or_else(|| page_type(title_link(v)))
         .is_some_and(|kind| kind != "MUSIC_PAGE_TYPE_PLAYLIST")
     {
         return None;
@@ -156,7 +161,7 @@ fn personal_mix(v: &Value) -> Option<Value> {
 }
 
 fn new_album(v: &Value) -> Option<Value> {
-    if let Some(kind) = page_type(v).or_else(|| page_type(title(v)))
+    if let Some(kind) = page_type(v).or_else(|| page_type(title_link(v)))
         && kind != "MUSIC_PAGE_TYPE_ALBUM"
     {
         return None;
@@ -196,7 +201,7 @@ fn new_video(v: &Value) -> Option<Value> {
             || video_type(&row["navigationEndpoint"]) == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
     };
     if is_podcast(v)
-        || is_podcast(title(v))
+        || is_podcast(title_link(v))
         || video_type(overlay) == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
     {
         return None;
@@ -205,7 +210,7 @@ fn new_video(v: &Value) -> Option<Value> {
     if item["videoId"].is_null() {
         item["videoId"] = overlay["watchEndpoint"]
             .get("videoId")
-            .unwrap_or(&title(v)["navigationEndpoint"]["watchEndpoint"]["videoId"])
+            .unwrap_or(&title_link(v)["navigationEndpoint"]["watchEndpoint"]["videoId"])
             .clone();
     }
     item["isAvailable"] = (item["videoId"].as_str().is_some_and(|id| !id.is_empty())
@@ -240,14 +245,12 @@ fn categories(items: &Value) -> Result<Vec<Mood>> {
     let mut buttons = Vec::new();
     for item in items.as_array().ok_or(Error::Format("moods.items"))? {
         let button = &item["musicNavigationButtonRenderer"];
-        let title = button["buttonText"]["runs"][0]["text"]
-            .as_str()
-            .ok_or(Error::Format("mood.title"))?;
+        let title = text(&button["buttonText"]).ok_or(Error::Format("mood.title"))?;
         let params = button["clickCommand"]["browseEndpoint"]["params"]
             .as_str()
             .ok_or(Error::Format("mood.params"))?;
         buttons.push(Mood {
-            title: title.into(),
+            title,
             params: params.into(),
         });
     }
@@ -273,7 +276,7 @@ fn explore(response: &Value) -> Result<Explore> {
     for row in contents(section_list(response)?)? {
         let shelf = &row["musicCarouselShelfRenderer"];
         let heading = &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"];
-        let Some(id) = browse_id(title(heading)).as_str() else {
+        let Some(id) = browse_id(title_link(heading)).as_str() else {
             continue;
         };
         let tiles = || -> Result<_> { Ok(contents(shelf)?.iter().filter_map(|r| r.get(TILE))) };
@@ -329,7 +332,7 @@ fn explore(response: &Value) -> Result<Explore> {
 fn chart_artist(data: &Value) -> Artist {
     let (rank, trend) = rank(data);
     Artist {
-        name: string(&column(data, 0)[0]["text"]),
+        name: text(column_text(data, 0)),
         browse_id: string(browse_id(data)),
         subscribers: count_label(&column(data, 1)[0]["text"]).map(str::to_owned),
         thumbnails: images(thumbnails(data)),
@@ -420,7 +423,7 @@ fn charts(response: &Value, country: &str) -> Result<Charts> {
             )
         })
         .ok_or(Error::Format("charts.menu"))?;
-    let selected = title(menu);
+    let selected = &menu["title"]["runs"][0];
     if selected.is_null() {
         return Err(Error::Format("charts.country"));
     }

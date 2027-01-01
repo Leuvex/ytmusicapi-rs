@@ -46,9 +46,7 @@ impl YTMusic {
     pub async fn get_channel(&self, channel_id: &str) -> Result<Profile> {
         let data = self.browse(channel_id).await?;
         let header = &data["header"]["musicVisualHeaderRenderer"];
-        let name = title(header)["text"]
-            .as_str()
-            .ok_or(Error::Format("channel.title"))?;
+        let name = text(&header["title"]).ok_or(Error::Format("channel.title"))?;
         let mut result = json!({"title":name,"thumbnails":thumbnails(header)});
         channel_sections(self.labels, &mut result, contents(section_list(&data)?)?)?;
         parse(result, "podcast.channel")
@@ -236,9 +234,7 @@ impl YTMusic {
 
 fn podcast_page(response: &Value) -> Result<(Value, &Value, &Value)> {
     let header = &section_list(response)?["contents"][0]["musicResponsiveHeaderRenderer"];
-    let title = title(header)["text"]
-        .as_str()
-        .ok_or(Error::Format("podcast.title"))?;
+    let title = text(&header["title"]).ok_or(Error::Format("podcast.title"))?;
     let channel = &header["straplineTextOne"]["runs"][0];
     let author = channel.get("text").map(|_| name_id(channel));
     let second = &response["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]

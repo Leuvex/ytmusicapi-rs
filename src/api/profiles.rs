@@ -17,8 +17,7 @@ impl YTMusic {
     /// Loads a public channel profile and its available sections.
     pub async fn get_user(&self, channel_id: &str) -> Result<Profile> {
         let data = self.browse(channel_id).await?;
-        let name = title(&data["header"]["musicVisualHeaderRenderer"])["text"]
-            .as_str()
+        let name = text(&data["header"]["musicVisualHeaderRenderer"]["title"])
             .ok_or(Error::Format("user.name"))?;
         let mut out = json!({"name":name});
         channel_sections(self.labels, &mut out, contents(section_list(&data)?)?)?;

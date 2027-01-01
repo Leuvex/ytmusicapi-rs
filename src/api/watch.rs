@@ -169,6 +169,7 @@ impl YTMusic {
 
     /// Loads a queue from a video ID, a playlist ID or both. A null `unplayableText` keeps the track;
     /// a non-null marker skips it. The optional `lyrics` and `related` IDs link to other pages.
+    /// Radio prefers its own continuation, then a regular key or a trailing marker.
     pub async fn get_watch_playlist(&self, options: WatchOptions<'_>) -> Result<Queue> {
         Ok(self.watch(options, None, false).await?.0)
     }
@@ -291,13 +292,11 @@ impl YTMusic {
             }
         }
         let tracks = queue(rows)?;
-        let radio = !playlist.starts_with("PL") && !playlist.starts_with("OLA");
-        let kind = if with_filters && (radio || options.radio || filter.is_some()) {
-            Page::Radio
-        } else {
-            Page::Queue { radio }
-        };
-        let token = kind.token(panel);
+        let radio = options.radio
+            || filter.is_some()
+            || (!playlist.starts_with("PL") && !playlist.starts_with("OLA"));
+        let kind = Page::Queue { radio };
+        let token = crate::page::queue_token(panel, rows, radio)?;
         let mut tail = positions(rows);
         let mut pager = Pager::new(self, body, tracks);
         pager.follow(kind, token, move |rows| {
@@ -386,7 +385,7 @@ fn queue_track(data: &Value) -> Result<Track> {
     });
     let mut track = Track {
         video_id: Some(video.to_owned()),
-        title: string(&title(data)["text"]),
+        title: text(&data["title"]),
         duration: string(&data["lengthText"]["runs"][0]["text"]),
         thumbnails: images(&data["thumbnail"]["thumbnails"]),
         like_status: like.map(str::to_owned),

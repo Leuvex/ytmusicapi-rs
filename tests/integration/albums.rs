@@ -184,3 +184,43 @@ async fn album_keeps_linked_description_and_separates_editions_from_recommendati
     assert_eq!(album.other_versions[0].year.as_deref(), Some("2025"));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn album_only_caches_complete_pages_and_sums_all_tracks() {
+    let mut first: Value = serde_json::from_str(&album_page(track("A"))).unwrap();
+    first["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]
+        ["contents"][0]["musicShelfRenderer"]["continuations"] =
+        json!([{"nextContinuationData":{"continuation":"one"}}]);
+    let first = first.to_string();
+    let mut song = track("B");
+    song["musicResponsiveListItemRenderer"]["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array_mut().unwrap().insert(0,json!({"text":"Part "}));
+    song["musicResponsiveListItemRenderer"]["fixedColumns"] =
+        json!([{"musicResponsiveListItemFixedColumnRenderer":{"text":{"simpleText":"2:03"}}}]);
+    let middle =
+        json!({"continuationContents":{"musicShelfContinuation":{"contents":[more_rows("two")]}}})
+            .to_string();
+    let last = appended(json!([song]));
+    let (yt, server) = mock(&[&first, "{}", &first, &middle, &last]).await;
+    let yt = yt
+        .with_read_policy(ytmusicapi::ReadPolicy {
+            album_ttl: std::time::Duration::from_secs(60),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(matches!(yt.get_album("MPRE1").await, Err(Error::Format(_))));
+    let album = yt.get_album("MPRE1").await.unwrap();
+    assert_eq!(album.tracks.len(), 2);
+    assert_eq!(album.tracks[1].title.as_deref(), Some("Part B"));
+    assert_eq!(album.tracks[1].video_id.as_deref(), Some("v"));
+    assert_eq!(yt.get_album("MPRE1").await.unwrap().tracks, album.tracks);
+    assert_eq!(yt.read_stats().cache_hits, 1);
+    assert_eq!(album.tracks[1].artists[0].name.as_deref(), Some("Artist"));
+    assert_eq!(
+        album.tracks[1].album.as_ref().unwrap().id.as_deref(),
+        Some("MPRE1")
+    );
+    assert_eq!(album.duration_seconds, Some(123));
+    let calls = server.await.unwrap();
+    assert_eq!(calls[3].1["browseId"], "MPRE1");
+    assert_eq!(calls[4].1["continuation"], "two");
+}

@@ -8,7 +8,7 @@
 use crate::{Account, AccountInfo, TasteArtist, TasteProfile, content::string};
 use crate::{
     Error, Result, YTMusic,
-    content::{find_object, list, text, title, valid_id},
+    content::{find_object, list, text, valid_id},
     page::contents,
 };
 use serde_json::{Value, json};
@@ -65,11 +65,9 @@ impl YTMusic {
         for group in contents(&data["contents"]["tastebuilderRenderer"])? {
             for row in contents(&group["tastebuilderItemListRenderer"])? {
                 let v = &row["tastebuilderItemRenderer"];
-                let artist = title(v)["text"]
-                    .as_str()
-                    .ok_or(Error::Format("taste.artist"))?;
+                let artist = text(&v["title"]).ok_or(Error::Format("taste.artist"))?;
                 let entry = TasteArtist {
-                    name: artist.to_owned(),
+                    name: artist,
                     selection: string(&v["selectionFormValue"]),
                     impression: string(&v["impressionFormValue"]),
                 };

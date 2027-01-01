@@ -203,7 +203,7 @@ fn search_correction(section: &Value) -> Option<SearchCorrection> {
 impl YTMusic {
     /// Searches the catalog or a personal collection. Use `video_id` for tracks and `browse_id`
     /// for albums and artists. Filtered searches and uploads can follow continuations up to
-    /// `limit`. Personal searches require a session.
+    /// `limit`. Malformed continuations return [`Error::Format`]. Personal searches require a session.
     pub async fn search(&self, query: &str, options: SearchOptions) -> Result<Vec<Card>> {
         Ok(self
             .search_results(query, options, None, Reading::Normal)
@@ -334,7 +334,10 @@ impl YTMusic {
         for row in rows {
             let mut cards = Vec::new();
             let (shelf, items, category) = if let Some(card) = row.get("musicCardShelfRenderer") {
-                if channel_matches(kind, page_type(title(card)).or_else(|| page_type(card))) {
+                if channel_matches(
+                    kind,
+                    page_type(title_link(card)).or_else(|| page_type(card)),
+                ) {
                     cards.extend(mode.row(self.top_result(card))?);
                 }
                 let mut items = if card.get("contents").is_some() {
@@ -388,15 +391,20 @@ impl YTMusic {
                 }
                 continue;
             };
+            let (items, token) = if kind.is_some() {
+                crate::page::feed_rows(shelf, items)?
+            } else {
+                (items, None)
+            };
             cards.extend(parse(items, category.as_deref(), &mode)?);
             remaining += cards.len();
-            shelves.push((cards, Page::Search.token(shelf), category));
+            shelves.push((cards, token, category));
         }
         // Count all first pages before fetching more, keeping each shelf together.
         for (cards, token, category) in shelves {
             remaining -= cards.len();
             results.items.extend(cards);
-            if kind.is_some() && token.is_some() {
+            if token.is_some() {
                 let mode = mode.clone();
                 results.follow(Page::Search, token, move |rows| {
                     parse(rows, category.as_deref(), &mode)
@@ -467,12 +475,13 @@ impl YTMusic {
 
     fn top_result(&self, card: &Value) -> Result<Card> {
         let runs = &card["subtitle"]["runs"];
-        let name = title(card);
-        let kind = match infer_kind(
-            browse_id(name).as_str(),
-            page_type(name).or_else(|| page_type(card)),
-            &card["onTap"],
-        ) {
+        let name = title_link(card);
+        let tap = card
+            .get("onTap")
+            .filter(|t| t["watchEndpoint"].is_object())
+            .unwrap_or(&name["navigationEndpoint"]);
+        let id = tile_browse_id(card);
+        let kind = match infer_kind(id, page_type(name).or_else(|| page_type(card)), tap) {
             Some(kind) => kind,
             None => {
                 let label = runs[0]["text"]
@@ -487,8 +496,8 @@ impl YTMusic {
         let category = text(&card["header"]["musicCardShelfHeaderBasicRenderer"]["title"]);
         let thumbnails = images(thumbnails(card));
         let meta = list(runs).get(2..).unwrap_or_default();
-        let title = string(&name["text"]);
-        let browse_id = string(browse_id(name));
+        let title = text(&card["title"]);
+        let browse_id = id.map(str::to_owned);
         Ok(match kind {
             "profile" => Card::Profile(Artist {
                 name: title,
@@ -511,8 +520,8 @@ impl YTMusic {
                     title,
                     category,
                     thumbnails,
-                    video_id: string(&card["onTap"]["watchEndpoint"]["videoId"]),
-                    video_type: string(video_type(&card["onTap"])),
+                    video_id: string(&tap["watchEndpoint"]["videoId"]),
+                    video_type: string(video_type(tap)),
                     ..Default::default()
                 };
                 song_runs(&mut track, meta, false);
@@ -570,7 +579,7 @@ impl YTMusic {
 fn search_browse_id(v: &Value) -> Option<&str> {
     browse_id(v)
         .as_str()
-        .or_else(|| browse_id(&column(v, 0)[0]).as_str())
+        .or_else(|| browse_id(linked_run(column(v, 0))).as_str())
 }
 
 fn search_tap(data: &Value) -> &Value {
@@ -580,12 +589,12 @@ fn search_tap(data: &Value) -> &Value {
     } else if data["navigationEndpoint"]["watchEndpoint"].is_object() {
         &data["navigationEndpoint"]
     } else {
-        &column(data, 0)[0]["navigationEndpoint"]
+        &linked_run(column(data, 0))["navigationEndpoint"]
     }
 }
 
 fn row_page_type(row: &Value) -> Option<&str> {
-    page_type(row).or_else(|| page_type(&column(row, 0)[0]))
+    page_type(row).or_else(|| page_type(linked_run(column(row, 0))))
 }
 
 fn channel_matches(filter: Option<&str>, page: Option<&str>) -> bool {
@@ -629,13 +638,8 @@ fn infer_kind(id: Option<&str>, kind: Option<&str>, tap: &Value) -> Option<&'sta
 }
 
 fn search_item(v: &Value, filter: Option<&str>, category: Option<&str>) -> Result<Card> {
-    let name = &column(v, 0)[0];
-    let title = Some(
-        name["text"]
-            .as_str()
-            .ok_or(Error::Format("search.title"))?
-            .to_owned(),
-    );
+    let name = linked_run(column(v, 0));
+    let title = Some(text(column_text(v, 0)).ok_or(Error::Format("search.title"))?);
     let tap = if filter == Some("upload") {
         &name["navigationEndpoint"]
     } else {

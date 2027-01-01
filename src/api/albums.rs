@@ -9,7 +9,7 @@ use crate::{Album, MusicRef, cards::parse};
 use crate::{
     Error, Result, YTMusic,
     content::*,
-    page::{contents, section_list},
+    page::{Continuation, Page, checked_rows, contents, section_list},
 };
 use serde_json::{Value, json};
 
@@ -22,9 +22,9 @@ impl YTMusic {
         Ok(album_id(&page))
     }
 
-    /// Loads the release page and its tracks. Pass the `MPRE` browse ID from search or
+    /// Loads the release and all its track pages. Pass the `MPRE` browse ID from search or
     /// [`Self::get_album_browse_id`].
-    /// Concurrent callers share a single request. On failure the initiating caller gets the
+    /// Concurrent callers share the complete read. On failure the initiating caller gets the
     /// original error; waiters receive [`Error::Io`] for transport errors (including timeouts)
     /// or [`Error::Format`] for malformed JSON. Failures are never retained for later calls.
     pub async fn get_album(&self, id: &str) -> Result<Album> {
@@ -33,12 +33,31 @@ impl YTMusic {
         }
         check_id(id, "album ID")?;
         self.shared_album(id, async {
-            album_page(
-                id,
-                &self
-                    .browse_page(&json!({"browseId":id}), crate::decode::Read::Tracks)
-                    .await?,
+            let body = json!({"browseId":id});
+            let data = self.browse_tracks(&body, None).await?;
+            let (mut album, token) = album_page(&data)?;
+            drop(data);
+            self.extend(
+                Page::Shelf,
+                &body,
+                token,
+                &mut album.tracks,
+                usize::MAX,
+                |rows| track_list(rows, TrackList::Album),
             )
+            .await?;
+            for track in &mut album.tracks {
+                track.album = Some(MusicRef {
+                    name: album.title.clone(),
+                    id: Some(id.to_owned()),
+                });
+                if track.artists.is_empty() {
+                    track.artists.clone_from(&album.artists);
+                }
+            }
+            album.browse_id = Some(id.to_owned());
+            album.duration_seconds = Some(total_duration(&album.tracks));
+            Ok(album)
         })
         .await
     }
@@ -57,11 +76,9 @@ fn album_id(html: &str) -> Option<String> {
     })
 }
 
-fn album_page(id: &str, data: &Value) -> Result<Album> {
+fn album_page(data: &Value) -> Result<(Album, Option<Continuation>)> {
     let header = &section_list(data)?["contents"][0]["musicResponsiveHeaderRenderer"];
-    let name = title(header)["text"]
-        .as_str()
-        .ok_or(Error::Format("album.title"))?;
+    let name = text(&header["title"]).ok_or(Error::Format("album.title"))?;
     let subtitle = &header["subtitle"]["runs"];
     let buttons = list(&header["buttons"]);
     let audio_id = buttons
@@ -88,7 +105,9 @@ fn album_page(id: &str, data: &Value) -> Result<Album> {
     let (main, rows) = contents(second)?
         .split_first()
         .ok_or(Error::Format("album.tracks"))?;
-    let mut tracks = track_list(contents(&main["musicShelfRenderer"])?, TrackList::Album)?;
+    let shelf = &main["musicShelfRenderer"];
+    let (items, token) = checked_rows(shelf, contents(shelf)?)?;
+    let tracks = track_list(items, TrackList::Album)?;
     for row in rows {
         let shelf = &row["musicCarouselShelfRenderer"];
         let key = match shelf["itemSize"].as_str() {
@@ -112,17 +131,6 @@ fn album_page(id: &str, data: &Value) -> Result<Album> {
     if !artists.is_empty() {
         album.artists = artists;
     }
-    for track in &mut tracks {
-        track.album = Some(MusicRef {
-            name: Some(name.into()),
-            id: Some(id.into()),
-        });
-        if track.artists.is_empty() {
-            track.artists.clone_from(&album.artists);
-        }
-    }
-    album.browse_id = Some(id.into());
-    album.duration_seconds = Some(total_duration(&tracks));
     album.tracks = tracks;
-    Ok(album)
+    Ok((album, token))
 }

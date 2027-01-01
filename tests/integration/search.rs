@@ -1229,3 +1229,106 @@ async fn search_report_keeps_good_hits_and_counts_bad_rows_across_pages() {
     ));
     assert_eq!(server.await.unwrap().len(), 5);
 }
+
+#[tokio::test]
+async fn filtered_and_upload_search_validate_continuations_on_every_page() {
+    for uploads in [false, true] {
+        let opts = SearchOptions {
+            filter: (!uploads).then_some(Filter::Songs),
+            scope: uploads.then_some(Scope::Uploads),
+            limit: 4,
+            ..Default::default()
+        };
+        let page = |tokens: Value, items: Value| {
+            let content = json!({"sectionListRenderer":{"contents":[{"musicShelfRenderer":{
+                "title":{"simpleText":"Песни"},"contents":items,"continuations":tokens
+            }}]}});
+            if uploads {
+                json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{},{},{"tabRenderer":{"content":content}}]}}})
+            } else {
+                json!({"contents":content})
+            }.to_string()
+        };
+        let broken = page(json!([{"nextContinuationData":{}}]), json!([row("A")]));
+        let first = page(json!([]), json!([row("A"), more_rows("one")]));
+        let invalid = json!({"continuationContents":{"musicShelfContinuation":{
+            "contents":[row("B")],"continuations":[{"nextContinuationData":{"continuation":" "}}]
+        }}})
+        .to_string();
+        let middle=json!({"continuationContents":{"musicShelfContinuation":{
+            "contents":[row("B")],"continuations":[{"nextContinuationData":{"continuation":"two"}},{"reloadContinuationData":{}}]
+        }}}).to_string();
+        let end = appended(json!([row("C")]));
+        let (yt, server) = signed(&[&broken, &broken, &first, &invalid, &middle, &end]).await;
+        assert!(matches!(
+            yt.search("q", opts).await,
+            Err(Error::Format("pagination.continuation"))
+        ));
+        assert!(matches!(
+            yt.search_page("q", opts).await,
+            Err(Error::Format("pagination.continuation"))
+        ));
+        let mut pager = yt.search_page("q", opts).await.unwrap();
+        assert!(matches!(
+            pager.next_page().await,
+            Err(Error::Format("pagination.continuation"))
+        ));
+        assert_eq!(pager.pages_loaded(), 1);
+        pager.load_all().await.unwrap();
+        assert_eq!(
+            pager
+                .items
+                .iter()
+                .map(|v| v.track().unwrap().title.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["A", "B", "C"]
+        );
+        let calls = server.await.unwrap();
+        assert_eq!(calls[3].1["continuation"], "one");
+        assert_eq!(calls[4].1["continuation"], "one");
+        assert!(calls[5].0.ends_with("continuation=two"));
+        assert_eq!(calls[5].1["query"], "q");
+    }
+}
+
+#[tokio::test]
+async fn search_keeps_split_titles_and_link_ids() {
+    let playlist = json!({"musicCardShelfRenderer":{
+        "title":{"runs":[{"text":"Road ","navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL1"}}},{"text":"trip"}]},
+        "subtitle":{"runs":[{"text":"Playlist"},{"text":" • "},{"text":"Owner"}]}
+    }});
+    let single = json!({"musicCardShelfRenderer":{
+        "title":{"runs":[{"text":"One "},{"text":"more","navigationEndpoint":{"watchEndpoint":{"videoId":"second"}}}]},
+        "subtitle":{"runs":[{"text":"Песня"}]}
+    }});
+    let top =
+        json!({"contents":{"sectionListRenderer":{"contents":[playlist,single]}}}).to_string();
+    let mut song = row("Road ");
+    song["musicResponsiveListItemRenderer"]["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        .as_array_mut().unwrap().push(json!({"text":"trip","navigationEndpoint":{"watchEndpoint":{"videoId":"v"}}}));
+    let songs=json!({"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[song]}}]}}}).to_string();
+    let (yt, server) = mock(&[&top, &songs]).await;
+    let items = yt.search("x", Default::default()).await.unwrap();
+    let Card::Playlist(item) = &items[0] else {
+        panic!()
+    };
+    assert_eq!(item.title.as_deref(), Some("Road trip"));
+    assert_eq!(item.playlist_id.as_deref(), Some("PL1"));
+    let top_song = items[1].track().unwrap();
+    assert_eq!(top_song.title.as_deref(), Some("One more"));
+    assert_eq!(top_song.video_id.as_deref(), Some("second"));
+    let songs = yt
+        .search(
+            "x",
+            SearchOptions {
+                filter: Some(Filter::Songs),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let hit = songs[0].track().unwrap();
+    assert_eq!(hit.title.as_deref(), Some("Road trip"));
+    assert_eq!(hit.video_id.as_deref(), Some("v"));
+    server.await.unwrap();
+}

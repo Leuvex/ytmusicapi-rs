@@ -23,9 +23,7 @@ impl YTMusic {
             .browse_page(&json!({"browseId":id}), crate::decode::Read::Tracks)
             .await?;
         let header = &response["header"]["musicImmersiveHeaderRenderer"];
-        let name = title(header)["text"]
-            .as_str()
-            .ok_or(Error::Format("artist.name"))?;
+        let name = text(&header["title"]).ok_or(Error::Format("artist.name"))?;
         let button = &header["subscriptionButton"]["subscribeButtonRenderer"];
         let rows = contents(section_list(&response)?)?;
         let monthly = text(&header["monthlyListenerCount"]);
@@ -47,7 +45,7 @@ impl YTMusic {
         }
         let mut preview = Vec::new();
         if let Some(shelf) = rows.iter().find_map(|r| r.get("musicShelfRenderer")) {
-            let link = browse(title(shelf));
+            let link = browse(title_link(shelf));
             let bottom = &shelf["bottomEndpoint"]["browseEndpoint"];
             let endpoint = if link["browseId"]
                 .as_str()
@@ -149,11 +147,7 @@ impl YTMusic {
                 let selected = list(options)
                     .iter()
                     .map(|o| &o["musicMultiSelectMenuItemRenderer"])
-                    .find(|o| {
-                        title(o)["text"]
-                            .as_str()
-                            .is_some_and(|s| s.to_lowercase() == order)
-                    })
+                    .find(|o| text(&o["title"]).is_some_and(|s| s.to_lowercase() == order))
                     .ok_or(Error::Invalid("artist album order"))?;
                 let last = list(&selected["selectedCommand"]["commandExecutorCommand"]["commands"])
                     .last()
@@ -200,14 +194,13 @@ pub(super) fn artist_albums(rows: &[Value]) -> Result<Vec<Album>> {
     rows.iter()
         .filter_map(|r| r.get(TILE))
         .map(|v| {
-            let name = title(v);
             let id = tile_browse_id(v).ok_or(Error::Format("artist.album.browseId"))?;
             let runs = list(&v["subtitle"]["runs"]);
             let label = runs.first().and_then(|run| run["text"].as_str());
             let year = label.and_then(year);
             let mut album = Album {
                 browse_id: Some(id.to_owned()),
-                title: string(&name["text"]),
+                title: text(&v["title"]),
                 thumbnails: images(thumbnails(v)),
                 audio_playlist_id: string(menu_playlist_id(v)),
                 kind: label.filter(|_| year.is_none()).map(str::to_owned),

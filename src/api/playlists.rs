@@ -234,7 +234,7 @@ impl YTMusic {
                 self.extend(
                     Page::Suggestions,
                     body,
-                    Page::Suggestions.token(shelf),
+                    crate::page::suggestion_token(shelf),
                     &mut result.suggestions,
                     options.suggestions_limit,
                     parse,

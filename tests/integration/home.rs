@@ -455,3 +455,50 @@ async fn home_grid_distinguishes_browse_links_play_links_and_spoken_audio() {
         if matches!(items.as_slice(), [Card::Episode(e)] if e.video_id.as_deref()==Some("episode"))));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn home_checks_initial_and_later_tokens_and_retries_inline_pages() {
+    let page = |tokens: Value| {
+        let mut home = home_with_filters("A", json!([]), "unused");
+        home["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]
+            ["sectionListRenderer"]["continuations"] = tokens;
+        home.to_string()
+    };
+    let invalid = page(json!([{"nextContinuationData":{}}]));
+    let last = page(json!([{"reloadContinuationData":{"continuation":"refresh"}}]));
+    let with_next = page(
+        json!([{"reloadContinuationData":{}},{"nextContinuationData":{"continuation":"one"}}]),
+    );
+    let grid = json!({"gridRenderer":{"items":[]}});
+    let first = sections(json!([grid, more_rows("one")])).to_string();
+    let bad = appended(json!([grid, more_rows(" ")]));
+    let middle = appended(json!([grid, more_rows("two")]));
+    let end = appended(json!([grid]));
+    let (yt, server) = mock(&[
+        &invalid, &invalid, &first, &bad, &middle, &end, &last, &with_next,
+    ])
+    .await;
+    assert!(matches!(
+        yt.get_home(5).await,
+        Err(Error::Format("pagination.continuation"))
+    ));
+    assert!(matches!(
+        yt.get_home_page().await,
+        Err(Error::Format("pagination.continuation"))
+    ));
+    let mut feed = yt.get_home_page().await.unwrap();
+    assert!(matches!(
+        feed.next_page().await,
+        Err(Error::Format("pagination.continuation"))
+    ));
+    assert_eq!(feed.pages_loaded(), 1);
+    assert_eq!(feed.items.len(), 1);
+    feed.load_all().await.unwrap();
+    assert_eq!(feed.items.len(), 3);
+    assert!(!yt.get_home_page().await.unwrap().has_next());
+    assert!(yt.get_home_page().await.unwrap().has_next());
+    let calls = server.await.unwrap();
+    assert_eq!(calls[3].1["continuation"], "one");
+    assert_eq!(calls[4].1["continuation"], "one");
+    assert_eq!(calls[5].1["continuation"], "two");
+}

@@ -514,6 +514,7 @@ async fn personal_upload_details_and_deletion() {
         &first,
         &more,
         &first,
+        &more,
         "{}",
         &empty,
         r#"{"status":"STATUS_SUCCEEDED"}"#,
@@ -534,7 +535,8 @@ async fn personal_upload_details_and_deletion() {
         2
     );
     let album = yt.get_library_upload_album("album").await.unwrap();
-    assert_eq!(album.duration_seconds, Some(133));
+    assert_eq!(album.tracks.len(), 2);
+    assert_eq!(album.duration_seconds, Some(266));
     assert_eq!(album.track_count, Some(1));
     assert_eq!(album.description.as_deref(), Some("My record"));
     assert_eq!(album.like_status.as_deref(), Some("INDIFFERENT"));
@@ -554,9 +556,11 @@ async fn personal_upload_details_and_deletion() {
         ));
     }
     let calls = server.await.unwrap();
-    assert_eq!(calls.len(), 9);
-    assert_eq!(calls[4].1["entityId"], "entity");
-    assert_eq!(calls[6].1["entityId"], "album");
+    assert_eq!(calls.len(), 10);
+    assert!(calls[4].0.ends_with("continuation=next"));
+    assert_eq!(calls[4].1["browseId"], "album");
+    assert_eq!(calls[5].1["entityId"], "entity");
+    assert_eq!(calls[7].1["entityId"], "album");
 }
 
 #[tokio::test]
@@ -1594,4 +1598,48 @@ async fn upload_deletion_requires_an_unambiguous_complete_collection() {
     for i in [6, 9, 12, 15] {
         assert_eq!(calls[i].1["continuation"], "albums");
     }
+}
+
+#[tokio::test]
+async fn split_titles_keep_the_full_text_and_playlist_ids_across_views() {
+    let mut tile = json!({"musicTwoRowItemRenderer":{
+        "title":{"runs":[{"text":"Road "},{"text":"trip"}]},
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL1"}}
+    }});
+    let grid = sections(json!([{"gridRenderer":{"items":[tile]}}])).to_string();
+    tile["musicTwoRowItemRenderer"]["navigationEndpoint"]["browseEndpoint"]["browseEndpointContextSupportedConfigs"] =
+        json!({"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}});
+    let second = json!({"musicTwoRowItemRenderer":{
+        "title":{"runs":[{"text":"Side "},{"text":"B","navigationEndpoint":{"browseEndpoint":{
+            "browseId":"MPRE1","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}}
+        }}}]}
+    }});
+    let home = sections(json!([{"gridRenderer":{"items":[tile,second]}}])).to_string();
+    let mut artist = sections(json!([{"musicCarouselShelfRenderer":{
+        "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Playlists","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}}]}}},
+        "contents":[tile]
+    }}]));
+    artist["header"] =
+        json!({"musicImmersiveHeaderRenderer":{"title":{"runs":[{"text":"Artist"}]}}});
+    let (yt, server) = signed(&[&grid, &grid, &home, &artist.to_string()]).await;
+    let library = yt.get_library_playlists(None).await.unwrap();
+    let profile = yt.get_user_playlists("user", "p").await.unwrap();
+    let feed = yt.get_home(1).await.unwrap();
+    let SectionContents::Items(cards) = &feed[0].contents else {
+        panic!()
+    };
+    let Card::Playlist(home) = &cards[0] else {
+        panic!()
+    };
+    let Card::Album(album) = &cards[1] else {
+        panic!()
+    };
+    assert_eq!(album.title.as_deref(), Some("Side B"));
+    assert_eq!(album.browse_id.as_deref(), Some("MPRE1"));
+    let artist = yt.get_artist("UC1").await.unwrap();
+    for p in [&library[0], &profile[0], home, &artist.playlists.results[0]] {
+        assert_eq!(p.title.as_deref(), Some("Road trip"));
+        assert_eq!(p.playlist_id.as_deref(), Some("PL1"));
+    }
+    server.await.unwrap();
 }

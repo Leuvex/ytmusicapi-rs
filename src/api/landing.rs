@@ -89,7 +89,7 @@ fn cards(rows: &[Value]) -> Result<Vec<Card>> {
             let card = tile(v)?;
             out.push(match card {
                 Card::Artist(a)
-                    if page_type(title(v)).or_else(|| page_type(v))
+                    if page_type(title_link(v)).or_else(|| page_type(v))
                         == Some("MUSIC_PAGE_TYPE_USER_CHANNEL") =>
                 {
                     Card::Profile(a)
@@ -118,6 +118,7 @@ impl YTMusic {
         Ok(page.items)
     }
     /// Reads the first page of the mixed library, including filter buttons.
+    /// All initial shelves appear before their continuations, which load in shelf order.
     pub async fn get_library_page(&self) -> Result<Pager<'_, Card>> {
         self.landing(json!({"browseId":LANDING}), Reading::Normal)
             .await

@@ -86,8 +86,16 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-pub(crate) fn title(v: &Value) -> &Value {
-    &v["title"]["runs"][0]
+// A heading can have several text runs but only one of them carries the link.
+pub(crate) fn linked_run(runs: &Value) -> &Value {
+    list(runs)
+        .iter()
+        .find(|r| r["navigationEndpoint"].is_object())
+        .unwrap_or(&runs[0])
+}
+
+pub(crate) fn title_link(v: &Value) -> &Value {
+    linked_run(&v["title"]["runs"])
 }
 
 pub(crate) fn browse(v: &Value) -> &Value {
@@ -106,8 +114,12 @@ pub(crate) fn name_id(v: &Value) -> Value {
     json!({"name":v["text"],"id":browse_id(v)})
 }
 
+pub(crate) fn column_text(v: &Value, i: usize) -> &Value {
+    &v["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]
+}
+
 pub(crate) fn column(v: &Value, i: usize) -> &Value {
-    &v["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+    &column_text(v, i)["runs"]
 }
 
 pub(crate) fn thumbnails(v: &Value) -> &Value {
@@ -333,12 +345,12 @@ pub(crate) fn album_runs(album: &mut Album, runs: &[Value], skip_type: bool) {
 }
 
 pub(crate) fn flat(v: &Value) -> Result<Track> {
-    let first = &column(v, 0)[0];
+    let first = linked_run(column(v, 0));
     let endpoint = play(&v["overlay"]);
     let watch = &endpoint["watchEndpoint"];
-    let name = first["text"].as_str().ok_or(Error::Format("track.title"))?;
+    let name = text(column_text(v, 0)).ok_or(Error::Format("track.title"))?;
     let mut track = Track {
-        title: Some(name.to_owned()),
+        title: Some(name),
         video_id: string(&first["navigationEndpoint"]["watchEndpoint"]["videoId"])
             .or_else(|| string(&watch["videoId"])),
         video_type: string(video_type(endpoint)),
@@ -366,16 +378,12 @@ pub(crate) fn flat(v: &Value) -> Result<Track> {
 
 pub(crate) fn episode(v: &Value) -> Result<Value> {
     let tap = &v["onTap"];
-    if !title(v)["text"].is_string() {
-        return Err(Error::Format("episode.title"));
-    }
-    Ok(
-        json!({"index":tap["watchEndpoint"]["index"],"title":title(v)["text"],
+    let name = text(&v["title"]).ok_or(Error::Format("episode.title"))?;
+    Ok(json!({"index":tap["watchEndpoint"]["index"],"title":name,
         "description":text(&v["description"]),
         "duration":v["playbackProgress"]["musicPlaybackProgressRenderer"]["durationText"]["runs"][1]["text"],
         "videoId":tap["watchEndpoint"]["videoId"],"browseId":tile_browse_id(v),
-        "videoType":video_type(tap),"date":v["subtitle"]["runs"][0]["text"],"thumbnails":thumbnails(v)}),
-    )
+        "videoType":video_type(tap),"date":v["subtitle"]["runs"][0]["text"],"thumbnails":thumbnails(v)}))
 }
 
 pub(crate) fn album(v: &Value) -> Value {
@@ -385,7 +393,7 @@ pub(crate) fn album(v: &Value) -> Value {
         .filter(|r| r.get("navigationEndpoint").is_some())
         .map(name_id)
         .collect();
-    let mut item = json!({"title":title(v)["text"],"artists":artists,"browseId":tile_browse_id(v),
+    let mut item = json!({"title":text(&v["title"]),"artists":artists,"browseId":tile_browse_id(v),
         "audioPlaylistId":playlist_id(play(&v["thumbnailOverlay"])),"thumbnails":thumbnails(v),
         "isExplicit":explicit(&v["subtitleBadges"])});
     if let Some(label) = runs[0]["text"].as_str().filter(|s| !s.is_empty()) {
@@ -410,19 +418,19 @@ pub(crate) fn video(v: &Value) -> Value {
         .map(name_id)
         .collect();
     let watch = &v["navigationEndpoint"]["watchEndpoint"];
-    json!({"title":title(v)["text"],"artists":artists,"playlistId":watch["playlistId"],
+    json!({"title":text(&v["title"]),"artists":artists,"playlistId":watch["playlistId"],
         "videoId":watch["videoId"].as_str().or_else(|| queue_id(v)),
         "thumbnails":thumbnails(v),"views":runs.iter().skip_while(|r| r["text"] != " • ").skip(1).find_map(|r| views(r["text"].as_str()?))})
 }
 
 pub(crate) fn tile_browse_id(tile: &Value) -> Option<&str> {
-    [title(tile), tile]
+    [title_link(tile), tile]
         .into_iter()
         .find_map(|source| browse_id(source).as_str().filter(|id| !id.is_empty()))
 }
 
 pub(crate) fn tile_playlist_id(tile: &Value) -> Option<&str> {
-    let links = [title(tile), tile];
+    let links = [title_link(tile), tile];
     links
         .into_iter()
         .find_map(|v| {
@@ -441,7 +449,7 @@ pub(crate) fn tile_playlist_id(tile: &Value) -> Option<&str> {
 
 pub(crate) fn playlist(v: &Value, chart: bool) -> Result<Value> {
     let id = tile_playlist_id(v).ok_or(Error::Format("playlist.browseId"))?;
-    let mut item = json!({"title":title(v)["text"],"playlistId":id,"thumbnails":thumbnails(v)});
+    let mut item = json!({"title":text(&v["title"]),"playlistId":id,"thumbnails":thumbnails(v)});
     if chart {
         return Ok(item);
     }
@@ -464,7 +472,7 @@ pub(crate) fn playlist(v: &Value, chart: bool) -> Result<Value> {
 }
 
 pub(crate) fn tile(v: &Value) -> Result<Card> {
-    let run = title(v);
+    let run = title_link(v);
     let endpoint = &v["navigationEndpoint"];
     let watch = &endpoint["watchEndpoint"];
     let kind = page_type(run).or_else(|| page_type(v));
@@ -495,7 +503,7 @@ pub(crate) fn tile(v: &Value) -> Result<Card> {
                     .unzip()
             };
             Card::Track(Track {
-                title: string(&run["text"]),
+                title: text(&v["title"]),
                 video_id: string(&play(&v["thumbnailOverlay"])["watchEndpoint"]["videoId"])
                     .or_else(|| queue_id(v).map(str::to_owned)),
                 artists: runs
@@ -517,7 +525,7 @@ pub(crate) fn tile(v: &Value) -> Result<Card> {
         }
         None if endpoint["watchPlaylistEndpoint"]["playlistId"].is_string() => {
             Card::Playlist(Playlist {
-                title: string(&run["text"]),
+                title: text(&v["title"]),
                 playlist_id: playlist_id(endpoint).map(str::to_owned),
                 thumbnails: images(thumbnails(v)),
                 ..Default::default()
@@ -525,7 +533,7 @@ pub(crate) fn tile(v: &Value) -> Result<Card> {
         }
         None if watch["videoId"].is_string() => {
             let mut track = Track {
-                title: string(&run["text"]),
+                title: text(&v["title"]),
                 video_id: string(&watch["videoId"]),
                 playlist_id: string(&watch["playlistId"]),
                 video_type: string(video_type(endpoint)),
@@ -546,8 +554,8 @@ pub(crate) fn mixed(rows: &[Value]) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
     for row in rows {
         let (heading, contents) = if let Some(v) = row.get("musicDescriptionShelfRenderer") {
-            let text = text(&v["description"]).ok_or(Error::Format("description.text"))?;
-            (&v["header"]["runs"][0]["text"], SectionContents::Text(text))
+            let description = text(&v["description"]).ok_or(Error::Format("description.text"))?;
+            (text(&v["header"]), SectionContents::Text(description))
         } else if let Some(grid) = row.get("gridRenderer") {
             let items = grid["items"]
                 .as_array()
@@ -557,7 +565,7 @@ pub(crate) fn mixed(rows: &[Value]) -> Result<Vec<Section>> {
                 .map(tile)
                 .collect::<Result<_>>()?;
             (
-                &title(&grid["header"]["gridHeaderRenderer"])["text"],
+                text(&grid["header"]["gridHeaderRenderer"]["title"]),
                 SectionContents::Items(items),
             )
         } else {
@@ -573,9 +581,7 @@ pub(crate) fn mixed(rows: &[Value]) -> Result<Vec<Section>> {
                 continue;
             };
             let header = &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"];
-            let heading = title(header)
-                .get("text")
-                .unwrap_or(&header["strapline"]["runs"][0]["text"]);
+            let heading = text(&header["title"]).or_else(|| text(&header["strapline"]));
             let mut items = Vec::new();
             for entry in crate::page::contents(shelf)? {
                 if let Some(v) = entry.get(TILE) {
@@ -589,7 +595,7 @@ pub(crate) fn mixed(rows: &[Value]) -> Result<Vec<Section>> {
             (heading, SectionContents::Items(items))
         };
         sections.push(Section {
-            title: heading.as_str().map(str::to_owned),
+            title: heading,
             contents,
         });
     }
@@ -702,14 +708,15 @@ pub(crate) fn channel_sections(
 ) -> Result<()> {
     for row in rows {
         let shelf = &row["musicCarouselShelfRenderer"];
-        let header = title(&shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]);
+        let heading = &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"];
+        let header = title_link(heading);
         let tile = &shelf["contents"][0][TILE];
         let label = tile["subtitle"]["runs"][0]["text"]
             .as_str()
             .unwrap_or_default();
         let link = browse_id(header).as_str().filter(|id| !id.is_empty());
         // A playlist carousel without a link can be "Featured on", not the artist's own lists.
-        let key = match page_type(title(tile)).or_else(|| page_type(tile)) {
+        let key = match page_type(title_link(tile)).or_else(|| page_type(tile)) {
             Some("MUSIC_PAGE_TYPE_ARTIST") => "related",
             Some("MUSIC_PAGE_TYPE_PLAYLIST") if link.is_some() => "playlists",
             Some("MUSIC_PAGE_TYPE_ALBUM") if year(label).is_some() => "albums",
@@ -727,8 +734,8 @@ pub(crate) fn channel_sections(
                 "videos"
             }
             _ => {
-                let Some(key) = header["text"]
-                    .as_str()
+                let Some(key) = text(&heading["title"])
+                    .as_deref()
                     .and_then(|text| labels.channel(text))
                 else {
                     continue;
@@ -778,12 +785,12 @@ pub(crate) fn channel_sections(
 }
 
 fn artist_card(v: &Value) -> Value {
-    json!({"title":title(v)["text"],"browseId":tile_browse_id(v),
+    json!({"title":text(&v["title"]),"browseId":tile_browse_id(v),
         "subscribers":count_label(&v["subtitle"]["runs"][0]["text"]),"thumbnails":thumbnails(v)})
 }
 
 pub(crate) fn podcast_card(v: &Value) -> Value {
-    json!({"title":title(v)["text"],"channel":name_id(&v["subtitle"]["runs"][0]),
+    json!({"title":text(&v["title"]),"channel":name_id(&v["subtitle"]["runs"][0]),
         "browseId":tile_browse_id(v),"podcastId":play(&v["thumbnailOverlay"])["watchPlaylistEndpoint"]["playlistId"],
         "thumbnails":thumbnails(v)})
 }
@@ -817,7 +824,7 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
         // Disabled placeholders have only a label. A real track can have the same title.
         if !available
             && cols.len() == 1
-            && column(row, 0)[0]["navigationEndpoint"].is_null()
+            && linked_run(column(row, 0))["navigationEndpoint"].is_null()
             && [
                 "playlistItemData",
                 "fixedColumns",
@@ -831,7 +838,7 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
             continue;
         }
         for i in 0..cols.len() {
-            let run = &column(row, i)[0];
+            let run = linked_run(column(row, i));
             if run["navigationEndpoint"].get("watchEndpoint").is_some() {
                 name = Some(i);
                 continue;
@@ -863,8 +870,8 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
                 _ => {}
             }
         }
-        let name_run = name.map(|i| &column(row, i)[0]);
-        let name = name_run.and_then(|run| run["text"].as_str());
+        let name_run = name.map(|i| linked_run(column(row, i)));
+        let name = name.and_then(|i| text(column_text(row, i)));
         let artists = artist
             .or(unknown)
             .or(channel)
@@ -883,7 +890,7 @@ pub(crate) fn track_list(rows: &[Value], format: TrackList) -> Result<Vec<Track>
         let votes = &row["engagementBar"]["engagementBarViewModel"]["actions"][0]["votingViewModel"]
             ["initialState"];
         let mut track = Track {
-            title: name.map(str::to_owned),
+            title: name,
             video_id: string(&tap["watchEndpoint"]["videoId"]),
             artists,
             album: release,

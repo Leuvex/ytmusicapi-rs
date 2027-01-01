@@ -63,14 +63,13 @@ pub(crate) enum Page {
     Suggestions,
     PlaylistShelf,
     Queue { radio: bool },
-    Radio,
 }
 
 pub(crate) fn next_token(page: &Value) -> Option<&str> {
     token_for(page, "nextContinuationData")
 }
 
-// A damaged continuation must not look like the end of a collection used for edits.
+// A damaged continuation must not look like the end of the results.
 pub(crate) fn checked_next_token(page: &Value) -> Result<Option<&str>> {
     let Some(value) = page.get("continuations") else {
         return Ok(None);
@@ -91,7 +90,7 @@ fn token_for<'a>(page: &'a Value, key: &str) -> Option<&'a str> {
         .find_map(|entry| {
             entry[key]["continuation"]
                 .as_str()
-                .filter(|t| !t.is_empty())
+                .filter(|t| !t.trim().is_empty())
         })
 }
 
@@ -136,7 +135,31 @@ pub(crate) fn checked_rows<'a>(
     page: &Value,
     rows: &'a [Value],
 ) -> Result<(&'a [Value], Option<Continuation>)> {
-    let next = checked_next_token(page)?;
+    split_rows(rows, checked_next_token(page)?)
+}
+
+// A refresh command can accompany the next page, but it never advances the feed.
+pub(crate) fn feed_rows<'a>(
+    page: &Value,
+    rows: &'a [Value],
+) -> Result<(&'a [Value], Option<Continuation>)> {
+    let refresh = |item: &Value| {
+        item["reloadContinuationData"].is_object() && item.get("nextContinuationData").is_none()
+    };
+    match page["continuations"].as_array().map(Vec::as_slice) {
+        Some([entry]) if refresh(entry) => split_rows(rows, None),
+        Some([a, b]) if refresh(a) || refresh(b) => {
+            let next = next_token(page).ok_or(Error::Format("pagination.continuation"))?;
+            split_rows(rows, Some(next))
+        }
+        _ => checked_rows(page, rows),
+    }
+}
+
+fn split_rows<'a>(
+    rows: &'a [Value],
+    next: Option<&str>,
+) -> Result<(&'a [Value], Option<Continuation>)> {
     let Some(index) = rows
         .iter()
         .position(|r| r.get("continuationItemRenderer").is_some())
@@ -160,10 +183,10 @@ pub(crate) fn checked_rows<'a>(
     ))
 }
 
-pub(crate) fn continuation_rows<'a>(
+pub(crate) fn continuation_items<'a>(
     response: &'a Value,
     key: &str,
-) -> Result<(&'a [Value], Option<Continuation>)> {
+) -> Result<(&'a Value, &'a [Value])> {
     let mut actions = crate::content::list(&response["onResponseReceivedActions"])
         .iter()
         .filter_map(|action| action.get("appendContinuationItemsAction"));
@@ -191,32 +214,42 @@ pub(crate) fn continuation_rows<'a>(
         };
         (page, rows)
     };
-    checked_rows(
+    Ok((
         page,
         rows.as_array().ok_or(Error::Format("continuation.items"))?,
-    )
+    ))
 }
 
-impl Page {
-    pub(crate) fn token(&self, page: &Value) -> Option<Continuation> {
-        if matches!(self, Self::Suggestions) {
-            return token_for(page, "reloadContinuationData")
-                .or_else(|| next_token(page))
-                .map(Continuation::query);
-        }
-        if matches!(self, Self::Radio) {
-            return token_for(page, "nextRadioContinuationData")
-                .or_else(|| next_token(page))
-                .or_else(|| playlist_token(crate::content::list(&page["contents"])))
-                .map(Continuation::query);
-        }
-        let key = if matches!(self, Self::Queue { radio: true }) {
-            "nextRadioContinuationData"
-        } else {
-            "nextContinuationData"
-        };
-        token_for(page, key).map(Continuation::query)
+pub(crate) fn suggestion_token(page: &Value) -> Option<Continuation> {
+    token_for(page, "reloadContinuationData")
+        .or_else(|| next_token(page))
+        .map(Continuation::query)
+}
+
+// A regular playlist can advertise a separate radio after its last track.
+pub(crate) fn queue_token(
+    page: &Value,
+    rows: &[Value],
+    radio: bool,
+) -> Result<Option<Continuation>> {
+    let mix = token_for(page, "nextRadioContinuationData");
+    let token = mix.filter(|_| radio).or_else(|| next_token(page));
+    if let Some(token) = token {
+        return Ok(Some(Continuation::query(token)));
     }
+    if mix.is_none()
+        || !page["continuations"]
+            .as_array()
+            .is_some_and(|v| v.len() == 1)
+    {
+        checked_next_token(page)?;
+    }
+    // The next endpoint needs the original request even for a trailing marker.
+    let (_, next) = split_rows(rows, None)?;
+    Ok(next.map(|token| Continuation {
+        inline: false,
+        ..token
+    }))
 }
 
 pub(crate) fn playlist_token(rows: &[Value]) -> Option<&str> {
@@ -263,7 +296,7 @@ impl Cursor {
                 ("browse", "musicShelfContinuation")
             }
             Page::PlaylistShelf => ("browse", "musicPlaylistShelfContinuation"),
-            Page::Queue { .. } | Page::Radio => ("next", "playlistPanelContinuation"),
+            Page::Queue { .. } => ("next", "playlistPanelContinuation"),
             Page::Carousel => ("browse", "musicCarouselShelfContinuation"),
             Page::Grid => ("browse", "gridContinuation"),
             Page::Home | Page::History => ("browse", "sectionListContinuation"),
@@ -274,30 +307,22 @@ impl Cursor {
             Page::History | Page::HistoryShelf | Page::SavedSongs
         );
         let response = next.load(client, endpoint, body, tracks).await?;
-        let (rows, next) = if tracks
-            || matches!(
-                self.kind,
-                Page::PlaylistShelf | Page::Grid | Page::Shelf | Page::Carousel
-            ) {
-            let key = if next.inline
-                && matches!(self.kind, Page::Grid | Page::Shelf)
-                && response["continuationContents"]
-                    .get("musicPlaylistShelfContinuation")
-                    .is_some()
-            {
-                "musicPlaylistShelfContinuation"
-            } else {
-                key
-            };
-            continuation_rows(&response, key)?
+        let key = if next.inline
+            && matches!(self.kind, Page::Grid | Page::Shelf)
+            && response["continuationContents"]
+                .get("musicPlaylistShelfContinuation")
+                .is_some()
+        {
+            "musicPlaylistShelfContinuation"
         } else {
-            let page = &response["continuationContents"][key];
-            let rows = page
-                .get("contents")
-                .or_else(|| page.get("items"))
-                .and_then(Value::as_array)
-                .ok_or(Error::Format("continuation.items"))?;
-            (rows.as_slice(), self.kind.token(page))
+            key
+        };
+        let (page, rows) = continuation_items(&response, key)?;
+        let (rows, next) = match self.kind {
+            Page::Queue { radio } => (rows, queue_token(page, rows, radio)?),
+            Page::Suggestions => (rows, suggestion_token(page)),
+            Page::Home | Page::Search => feed_rows(page, rows)?,
+            _ => checked_rows(page, rows)?,
         };
         let items = parse(rows)?;
         // Commit only after decoding succeeds so a failed or cancelled read can be retried.

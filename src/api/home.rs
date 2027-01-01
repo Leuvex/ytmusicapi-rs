@@ -51,7 +51,7 @@ fn home_filter(row: &Value) -> Option<HomeFilter> {
 
 impl YTMusic {
     /// Loads complete home pages until the section limit is reached or the feed ends. The result
-    /// may exceed the limit.
+    /// may exceed the limit. A malformed continuation returns [`Error::Format`].
     pub async fn get_home(&self, limit: usize) -> Result<Vec<Section>> {
         let mut feed = self.get_home_page().await?;
         feed.fill(limit).await?;
@@ -74,12 +74,13 @@ impl YTMusic {
         let response = self.post("browse", &body, None).await?;
         // Signed-in feeds can start with an empty tab before the selected one.
         let page = section_list(&response)?;
-        let mut feed = Pager::new(self, body, mixed(contents(page)?)?);
+        let (rows, token) = crate::page::feed_rows(page, contents(page)?)?;
+        let mut feed = Pager::new(self, body, mixed(rows)?);
         feed.home_filters = list(&page["header"]["chipCloudRenderer"]["chips"])
             .iter()
             .filter_map(home_filter)
             .collect();
-        feed.follow(Page::Home, Page::Home.token(page), mixed);
+        feed.follow(Page::Home, token, mixed);
         Ok(feed)
     }
 }

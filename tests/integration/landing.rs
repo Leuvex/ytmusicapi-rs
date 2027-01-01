@@ -236,3 +236,28 @@ async fn library_reports_keep_good_cards_songs_and_artists() {
     ));
     assert_eq!(server.await.unwrap().len(), 7);
 }
+
+#[tokio::test]
+async fn mixed_library_emits_the_whole_first_page_before_shelf_tails() {
+    let shelf = |name, key| json!({"musicShelfRenderer":{"contents":[track(name)],"continuations":[{"nextContinuationData":{"continuation":key}}]}});
+    let tail = |name| {
+        json!({"continuationContents":{"musicShelfContinuation":{"contents":[track(name)]}}})
+            .to_string()
+    };
+    let page = sections(json!([shelf("A1", "a"), shelf("B1", "b")])).to_string();
+    let (yt, server) = signed(&[&page, &tail("A2"), &tail("B2")]).await;
+    let mut result = yt.get_library_page().await.unwrap();
+    assert_eq!(result.items.len(), 2);
+    result.load_all().await.unwrap();
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .map(|c| c.track().unwrap().title.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["A1", "B1", "A2", "B2"]
+    );
+    let calls = server.await.unwrap();
+    assert!(calls[1].0.ends_with("continuation=a"));
+    assert!(calls[2].0.ends_with("continuation=b"));
+}
