@@ -43,9 +43,52 @@ impl Default for PlaylistOptions {
     }
 }
 
+fn choice_editable(option: &Value, id: &str, video_id: &str) -> Option<bool> {
+    let flags = [option.get("isEditable"), option.get("canEdit")];
+    if flags
+        .iter()
+        .flatten()
+        .any(|flag| flag.as_bool() == Some(false))
+    {
+        return Some(false);
+    }
+    if option["isDisabled"] == true || option["disabled"] == true {
+        return None;
+    }
+    if flags.iter().any(Option::is_some) {
+        return flags
+            .iter()
+            .flatten()
+            .all(|flag| flag.as_bool() == Some(true))
+            .then_some(true);
+    }
+    // Some menus offer both track-specific edits without a separate permission flag.
+    let offers = |key: &str, action: &str, video_key: &str| {
+        let edit = &option[key]["playlistEditEndpoint"];
+        let [item] = list(&edit["actions"]) else {
+            return false;
+        };
+        edit["playlistId"].as_str() == Some(id)
+            && item["action"].as_str() == Some(action)
+            && item[video_key].as_str() == Some(video_id)
+    };
+    (offers(
+        "addToPlaylistServiceEndpoint",
+        "ACTION_ADD_VIDEO",
+        "addedVideoId",
+    ) && offers(
+        "removeFromPlaylistServiceEndpoint",
+        "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
+        "removedVideoId",
+    ))
+    .then_some(true)
+}
+
 impl YTMusic {
-    /// Lists destinations offered for a video without adding it. Missing membership and edit
-    /// permissions remain `None`. Use [`Self::add_playlist_items`] to add it.
+    /// Lists destinations offered for a video without adding it. Without an explicit edit flag,
+    /// both edit commands must match the requested video and playlist. Unknowns remain `None`.
+    /// A verified first-playlist prompt also returns an empty list.
+    /// Use [`Self::add_playlist_items`] to add a video.
     pub async fn get_playlist_choices(&self, video_id: &str) -> Result<Vec<PlaylistChoice>> {
         self.require_auth()?;
         if !valid_id(video_id) {
@@ -58,8 +101,23 @@ impl YTMusic {
                 None,
             )
             .await?;
-        let choices = find_object(&data, "addToPlaylistRenderer")
-            .and_then(|menu| menu["playlists"].as_array())
+        let menu =
+            find_object(&data, "addToPlaylistRenderer").ok_or(Error::Format("playlist.choices"))?;
+        // With no playlists the English menu can offer only creation for this video.
+        if menu.get("playlists").is_none()
+            && find_object(menu, "messageRenderer")
+                .and_then(|m| text(&m["text"]))
+                .as_deref()
+                == Some("You haven't created any playlists")
+            && find_object(menu, "createPlaylistEndpoint")
+                .is_some_and(|ep| ep["videoIds"] == json!([video_id]))
+            && find_object(menu, "playlistAddToOptionRenderer").is_none()
+            && find_object(&data, "alertRenderer").is_none()
+        {
+            return Ok(Vec::new());
+        }
+        let choices = menu["playlists"]
+            .as_array()
             .ok_or(Error::Format("playlist.choices"))?;
         Ok(choices
             .iter()
@@ -71,9 +129,7 @@ impl YTMusic {
                     Some("NONE") => Some(false),
                     _ => option["containsSelectedVideos"].as_bool(),
                 };
-                let editable = option["isEditable"]
-                    .as_bool()
-                    .or_else(|| option["canEdit"].as_bool());
+                let editable = choice_editable(option, id, video_id);
                 Some(PlaylistChoice {
                     playlist_id: id.to_owned(),
                     title: text(&option["title"])?,
@@ -154,6 +210,10 @@ impl YTMusic {
         } else {
             header(first)?
         };
+        // A shared list may omit the play button. Never infer identity from the request alone.
+        if !strict && result.playlist_id.is_none() && shelf["targetId"].as_str() == Some(id) {
+            result.playlist_id = Some(id.to_owned());
+        }
         let mode = if result.collaborators.is_some() {
             TrackList::Collaborative
         } else {
@@ -746,9 +806,10 @@ impl YTMusic {
             .map(edit_result)
     }
 
-    /// Removes HTML tags from descriptions as on creation. Use `Some("")` to clear the description. When enabling
-    /// collaboration, check `status` and `join_collaboration_token`. A missing invitation link
-    /// leaves the token unset.
+    /// Removes HTML tags from descriptions as on creation. Use `Some("")` to clear the description.
+    /// Collaboration requires an unlisted or public playlist. Verify its visibility before
+    /// requesting an invite, then check `status` and `join_collaboration_token`. A missing
+    /// invitation link leaves the token unset.
     pub async fn edit_playlist(&self, id: &str, edit: EditPlaylist<'_>) -> Result<PlaylistEdit> {
         let mut actions = Vec::new();
         if let Some(name) = edit.title {

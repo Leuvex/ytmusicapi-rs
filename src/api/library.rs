@@ -406,6 +406,41 @@ impl Collection {
         matches!(self, VerifyUploadTracks | VerifyUploadAlbums)
     }
 
+    // Only exact empty-state messages are evidence, and only in the matching unfiltered view.
+    fn empty_upload_message(self, label: &str) -> bool {
+        let normalized = label
+            .trim()
+            .trim_end_matches('.')
+            .replace('’', "'")
+            .to_lowercase();
+        let plain = normalized.strip_suffix(" yet").unwrap_or(&normalized);
+        match plain {
+            "no uploads"
+            | "no music uploaded"
+            | "you haven't uploaded any music"
+            | "you haven't uploaded music"
+            | "you don't have any uploads"
+            | "you have no uploads"
+            | "you haven't uploaded anything"
+            | "нет загрузок"
+            | "вы пока не загрузили музыку"
+            | "вы ещё не загрузили музыку" => true,
+            "no songs"
+            | "no uploaded songs"
+            | "no songs uploaded"
+            | "нет загруженных треков"
+            | "you haven't uploaded any songs"
+            | "you don't have any uploaded songs" => matches!(self, VerifyUploadTracks),
+            "no albums"
+            | "no uploaded albums"
+            | "no albums uploaded"
+            | "нет загруженных альбомов"
+            | "you haven't uploaded any albums"
+            | "you don't have any uploaded albums" => matches!(self, VerifyUploadAlbums),
+            _ => false,
+        }
+    }
+
     fn page(self, data: &Value, first: bool) -> Result<(&[Value], Option<Continuation>)> {
         let grid = matches!(self, Playlists | Albums | Podcasts | VerifyUploadAlbums);
         let shelf = if first {
@@ -431,6 +466,16 @@ impl Collection {
             let mut shelf = None;
             let mut unknown = false;
             for row in rows {
+                if self.verifying()
+                    && row.get("itemSectionRenderer").is_some()
+                    && row.as_object().is_some_and(|v| {
+                        v.keys().any(|k| {
+                            !matches!(k.as_str(), "itemSectionRenderer" | "trackingParams")
+                        })
+                    })
+                {
+                    return Err(Error::Format("upload.mixedSection"));
+                }
                 let group = match row.get("itemSectionRenderer") {
                     Some(group) => {
                         if self.verifying() && checked_next_token(group)?.is_some() {
@@ -446,6 +491,60 @@ impl Collection {
                         .any(|r| r.get("continuationItemRenderer").is_some())
                 {
                     return Err(Error::Format("library.sections"));
+                }
+                // An empty uploads tab can contain a single message, optionally inside an item section.
+                // A generic notice is never sufficient evidence for an empty collection.
+                if self.verifying()
+                    && rows.len() == 1
+                    && let [entry] = group
+                    && let Some(notice) = entry
+                        .get("musicNotifierShelfRenderer")
+                        .or_else(|| entry.get("messageRenderer"))
+                    && entry.as_object().is_some_and(|o| {
+                        o.keys().filter(|k| k.as_str() != "trackingParams").count() == 1
+                    })
+                    && notice.get("contents").is_none()
+                    && notice.get("items").is_none()
+                    && checked_next_token(notice)?.is_none()
+                {
+                    let label = text(&notice["title"])
+                        .or_else(|| text(&notice["text"]))
+                        .or_else(|| notice["text"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    if self.empty_upload_message(&label) {
+                        return Err(Error::Format("upload.emptyNotice"));
+                    }
+                    // An invitation to upload is not evidence on its own. Require an empty grid.
+                    if matches!(self, VerifyUploadTracks)
+                        && matches!(
+                            label.trim().to_ascii_lowercase().trim_end_matches('.'),
+                            "no results"
+                                | "no results found"
+                                | "upload music"
+                                | "upload your music"
+                        )
+                    {
+                        return Err(Error::Format("upload.notice"));
+                    }
+                    return Err(Error::Format(if label.trim().is_empty() {
+                        "upload.missingLabel"
+                    } else if entry.get("messageRenderer").is_none() {
+                        "upload.notifier"
+                    } else if label.to_lowercase().contains("загруз") {
+                        "upload.messageLocalized"
+                    } else if label.to_ascii_lowercase().contains("upload") {
+                        "upload.messageUpload"
+                    } else {
+                        "upload.messageOther"
+                    }));
+                }
+                if self.verifying()
+                    && group.iter().any(|r| {
+                        r.get("messageRenderer").is_some()
+                            || r.get("musicNotifierShelfRenderer").is_some()
+                    })
+                {
+                    return Err(Error::Format("upload.ambiguousNotice"));
                 }
                 let mut candidates = group.iter().filter_map(|entry| entry.get(key));
                 if let Some(candidate) = candidates.next() {
@@ -464,6 +563,9 @@ impl Collection {
             }
             match shelf {
                 Some(shelf) => shelf,
+                None if self.verifying() && rows.is_empty() => {
+                    return Err(Error::Format("upload.noSections"));
+                }
                 None if unknown || self.verifying() => return Err(Error::Format("library.shelf")),
                 None => return Ok((&[], None)),
             }

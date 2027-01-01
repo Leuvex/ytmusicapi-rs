@@ -58,6 +58,13 @@
 //! }
 //! ```
 //!
+//! ## HTTP diagnostics
+//!
+//! Enable the `diagnostics` Cargo feature to observe individual requests with
+//! `HTTP_EVENTS.scope(observer, future)`. The observer receives `HttpEvent` values
+//! in the current task. The feature is off by default. For aggregate JSON read
+//! counters, use [`YTMusic::read_stats`] with any feature set.
+//!
 //! See also [`SearchOptions`], [`PlaylistOptions`] and [`Error`].
 
 // Rust port by Max (Leuvex)
@@ -73,6 +80,10 @@ mod cards;
 mod client;
 mod content;
 mod decode;
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
+#[cfg(feature = "diagnostics")]
+pub use diagnostics::{HTTP_EVENTS, HttpEvent};
 mod error;
 mod http;
 mod locale;

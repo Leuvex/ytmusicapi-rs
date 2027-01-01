@@ -44,13 +44,25 @@ fn remix_version() -> String {
 
 const RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
 
+#[cfg(feature = "diagnostics")]
+pub(crate) use crate::diagnostics::send as execute;
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) async fn execute(
+    request: reqwest::RequestBuilder,
+    _retry: bool,
+) -> reqwest::Result<reqwest::Response> {
+    request.send().await
+}
+
 pub(crate) async fn read_body(
-    mut response: reqwest::Response,
+    response: &mut reqwest::Response,
     limit: usize,
     too_large: Error,
 ) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
+        #[cfg(feature = "diagnostics")]
+        crate::diagnostics::received(response, chunk.len());
         if chunk.len() > limit - bytes.len() {
             return Err(too_large);
         }
@@ -61,7 +73,7 @@ pub(crate) async fn read_body(
 
 async fn read_text(request: reqwest::RequestBuilder) -> Result<String> {
     let bytes = read_body(
-        send(request).await?,
+        &mut send(request).await?,
         RESPONSE_LIMIT,
         Error::Format("response too large"),
     )
@@ -70,7 +82,7 @@ async fn read_text(request: reqwest::RequestBuilder) -> Result<String> {
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-    let response = request.send().await?;
+    let response = execute(request, false).await?;
     if !response.status().is_success() {
         return Err(Error::Http(response.status().as_u16()));
     }
@@ -252,7 +264,7 @@ impl YTMusic {
     }
 
     pub(crate) async fn decode_api(
-        response: reqwest::Response,
+        mut response: reqwest::Response,
         authenticated: bool,
         mode: Read,
     ) -> Result<Value> {
@@ -265,12 +277,14 @@ impl YTMusic {
             });
         }
         let bytes = read_body(
-            response,
+            &mut response,
             RESPONSE_LIMIT,
             Error::Format("response too large"),
         )
         .await?;
         let data = crate::decode::decode(&bytes, mode)?;
+        #[cfg(feature = "diagnostics")]
+        crate::diagnostics::decoded(&response, &data);
         if authenticated {
             crate::auth::check_login(&data)?;
         }
@@ -290,7 +304,12 @@ impl YTMusic {
             .await?;
         let _guard = self.mutating();
         let result = async {
-            let response = request.send().await?;
+            let response = execute(request, false).await?;
+            #[cfg(feature = "diagnostics")]
+            if response.status() == reqwest::StatusCode::BAD_REQUEST {
+                crate::diagnostics::bad_request(response).await;
+                return Err(Error::Http(400));
+            }
             Self::decode_api(response, true, Read::Full).await
         }
         .await
@@ -338,8 +357,7 @@ impl YTMusic {
         url.query_pairs_mut()
             .extend_pairs([("ver", "2"), ("c", "WEB_REMIX"), ("cpn", &cpn)]);
         let request = self.http.get(url).headers(self.headers().await?);
-        request
-            .send()
+        execute(request, false)
             .await
             .map_err(|e| Error::from(e).after_write())
     }
@@ -377,7 +395,7 @@ impl YTMusic {
         .await
         .map_err(upload_error)?;
         let id = cover_upload_id(start.headers(), &url).ok_or(Error::Format("cover upload ID"))?;
-        let upload = send(
+        let mut upload = send(
             request()
                 .query(&[("upload_id", id.as_str()), ("upload_protocol", "resumable")])
                 .header("x-goog-upload-command", "upload, finalize")
@@ -388,7 +406,12 @@ impl YTMusic {
         .await
         .map_err(upload_error)?;
         // The response can be JSON served with a text/html content type.
-        let bytes = read_body(upload, 1024 * 1024, Error::Format("cover upload response")).await?;
+        let bytes = read_body(
+            &mut upload,
+            1024 * 1024,
+            Error::Format("cover upload response"),
+        )
+        .await?;
         let data: Value = serde_json::from_slice(&bytes)?;
         crate::auth::check_login(&data)?;
         if data.get("error").is_some() {
@@ -414,17 +437,18 @@ impl YTMusic {
             .ok_or(Error::Invalid("authuser"))?;
         let origin = "https://upload.youtube.com";
         let _guard = self.mutating();
-        let first = self
-            .http
-            .post(format!("{origin}/upload/usermusic/http"))
-            .query(&[("authuser", account)])
-            .headers(headers.clone())
-            .header("X-Goog-Upload-Command", "start")
-            .header("X-Goog-Upload-Header-Content-Length", size)
-            .header("X-Goog-Upload-Protocol", "resumable")
-            .form(&[("filename", name)])
-            .send()
-            .await?;
+        let first = execute(
+            self.http
+                .post(format!("{origin}/upload/usermusic/http"))
+                .query(&[("authuser", account)])
+                .headers(headers.clone())
+                .header("X-Goog-Upload-Command", "start")
+                .header("X-Goog-Upload-Header-Content-Length", size)
+                .header("X-Goog-Upload-Protocol", "resumable")
+                .form(&[("filename", name)]),
+            false,
+        )
+        .await?;
         if !first.status().is_success() {
             return Ok(first);
         }
@@ -439,19 +463,20 @@ impl YTMusic {
                     && u.password().is_none()
             })
             .ok_or(Error::Format("upload URL"))?;
-        let response = self
-            .http
-            .post(url)
-            .headers(headers)
-            .header("X-Goog-Upload-Command", "upload, finalize")
-            .header("X-Goog-Upload-Offset", "0")
-            .header("X-Goog-Upload-Protocol", "resumable")
-            .header("Content-Length", size)
-            .timeout(self.upload_timeout)
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| Error::from(e).after_write())?;
+        let response = execute(
+            self.http
+                .post(url)
+                .headers(headers)
+                .header("X-Goog-Upload-Command", "upload, finalize")
+                .header("X-Goog-Upload-Offset", "0")
+                .header("X-Goog-Upload-Protocol", "resumable")
+                .header("Content-Length", size)
+                .timeout(self.upload_timeout)
+                .body(body),
+            false,
+        )
+        .await
+        .map_err(|e| Error::from(e).after_write())?;
         if response.status().is_server_error() {
             return Err(Error::UnknownOutcome);
         }

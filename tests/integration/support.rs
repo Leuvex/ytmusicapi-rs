@@ -327,6 +327,7 @@ pub async fn serve(
             let status = match response {
                 "429" | "429-date" | "429-long" | "429-bad" => "429 Too Many Requests",
                 "400" => "400 Bad Request",
+                s if s.starts_with("400:") => "400 Bad Request",
                 "401" => "401 Unauthorized",
                 "403" => "403 Forbidden",
                 "409" => "409 Conflict",
@@ -350,6 +351,7 @@ pub async fn serve(
                 "foreign" => "X-Goog-Upload-URL: https://example.invalid/finish\r\n",
                 _ => "",
             };
+            let response = response.strip_prefix("400:").unwrap_or(response);
             let response = if response == "204" { "" } else { response };
             let msg = format!(
                 "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{response}",

@@ -69,15 +69,18 @@ impl OAuthCredentials {
     async fn request(&self, url: &str, params: &[(&str, &str)]) -> Result<Value> {
         let mut form = params.to_vec();
         form.push(("client_id", &self.client_id));
-        let response = self.http.post(url).form(&form).send().await?;
+        let mut response = crate::http::execute(self.http.post(url).form(&form), false).await?;
         let status = response.status();
         // Device polling may encounter a proxy's non-JSON error page.
         if matches!(status.as_u16(), 500 | 502..=504) {
             return Err(Error::Http(status.as_u16()));
         }
-        let bytes =
-            crate::http::read_body(response, 1024 * 1024, Error::OAuth("response too large"))
-                .await?;
+        let bytes = crate::http::read_body(
+            &mut response,
+            1024 * 1024,
+            Error::OAuth("response too large"),
+        )
+        .await?;
         let data: Value =
             serde_json::from_slice(&bytes).map_err(|_| Error::OAuth("invalid response"))?;
         if let Some(code) = data["error"].as_str() {

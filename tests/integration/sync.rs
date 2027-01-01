@@ -579,3 +579,113 @@ async fn checked_add_merge_and_sync_accept_either_end_without_replay() {
         );
     }
 }
+
+#[tokio::test]
+async fn verification_waits_for_the_playlist_count_without_repeating_the_edit() {
+    let old = page("PL1", &[("a", "1")]);
+    let after = page("PL1", &[("a", "1"), ("b", "2")]);
+    let lag = after.replace("2 songs", "1 song");
+    assert_ne!(lag, after);
+    let (yt, server) = signed(&[&old, &old, OK, &lag, &after]).await;
+    assert_eq!(
+        yt.add_missing_playlist_items("PL1", &["b"]).await.unwrap(),
+        ["b"]
+    );
+    let calls = server.await.unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(url, _)| url.contains("edit_playlist"))
+            .count(),
+        1
+    );
+    assert_eq!(calls.len(), 5);
+}
+
+#[tokio::test]
+async fn verification_rejects_swapped_occurrences_during_count_lag() {
+    let old = page("PL1", &[("a", "1")]);
+    let lag = page("PL1", &[("a", "1"), ("b", "2")]).replace("2 songs", "1 song");
+    let changed = page("PL1", &[("a", "new"), ("b", "2")]);
+    let (yt, server) = signed(&[&old, &old, OK, &lag, &changed]).await;
+    assert!(matches!(
+        yt.add_missing_playlist_items("PL1", &["b"]).await,
+        Err(Error::UnknownOutcome)
+    ));
+    assert_eq!(server.await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn duplicate_removal_waits_for_matching_rows_and_count_after_an_old_snapshot() {
+    let old = page("PL1", &[("a", "1"), ("b", "2"), ("a", "3")]);
+    let after = page("PL1", &[("a", "1"), ("b", "2")]);
+    let lag = after.replace("2 songs", "3 songs");
+    assert_ne!(lag, after);
+    let (yt, server) = signed(&[&old, &old, OK, &lag, &old, &after]).await;
+    yt.remove_playlist_duplicates("PL1", &[entry("a", "3")])
+        .await
+        .unwrap();
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 6);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(url, _)| url.contains("edit_playlist"))
+            .count(),
+        1
+    );
+    assert_eq!(calls[2].1["actions"][0]["setVideoId"], "3");
+}
+
+#[tokio::test]
+async fn duplicate_removal_never_confirms_a_stale_or_incomplete_last_snapshot() {
+    let old = page("PL1", &[("a", "1"), ("b", "2"), ("a", "3")]);
+    let after = page("PL1", &[("a", "1"), ("b", "2")]);
+    let lag = after.replace("2 songs", "3 songs");
+    let missing = after.replace("2 songs", "");
+    let swapped = page("PL1", &[("a", "3"), ("b", "2")]);
+    for last in [&old, &missing, &swapped] {
+        let (yt, server) = signed(&[&old, &old, OK, &lag, &old, last]).await;
+        assert!(matches!(
+            yt.remove_playlist_duplicates("PL1", &[entry("a", "3")])
+                .await,
+            Err(Error::UnknownOutcome)
+        ));
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 6);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(url, _)| url.contains("edit_playlist"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn sync_target_changed_after_replanning_blocks_the_write() {
+    let source = page("PL1", &[("a", "1"), ("b", "2")]);
+    let target = page("PL2", &[("b", "4"), ("a", "3")]);
+    for changed in [
+        page("PL2", &[("a", "3"), ("b", "4")]),
+        page("PL2", &[("b", "4"), ("a", "5")]),
+    ] {
+        let (yt, server) = signed(&[&source, &target, &source, &target, &changed]).await;
+        let plan = yt.plan_playlist_sync("PL1", "PL2").await.unwrap();
+        assert_eq!(plan.changes.order, [Some(1), Some(0)]);
+        assert!(matches!(
+            yt.sync_playlists(&plan).await,
+            Err(Error::Invalid("stale playlist target"))
+        ));
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 5);
+        assert!(
+            calls
+                .iter()
+                .all(|(path, body)| path.starts_with("/youtubei/v1/browse?")
+                    && body.get("actions").is_none())
+        );
+        assert_eq!(calls[4].1["browseId"], "VLPL2");
+    }
+}

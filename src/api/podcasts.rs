@@ -159,9 +159,9 @@ impl YTMusic {
             text(&header["description"]["musicDescriptionShelfRenderer"]["description"]).into();
         out["year"] = header["subtitle"]["runs"][2]["text"].clone();
         if let Some(shelf) = playlist
-            && id == "SE"
+            && matches!(id, "SE" | "RDPN")
         {
-            // Saved episodes are rendered as playlist tracks, not multi-row show entries.
+            // Both private feeds may use ordinary playlist rows.
             let rows = if shelf.get("contents").is_none() && shelf["emptyState"].is_object() {
                 &[][..]
             } else {
@@ -179,7 +179,7 @@ impl YTMusic {
             )
             .await?;
             out["episodes"] = Value::Array(items);
-            if edit.is_null() {
+            if id == "SE" && edit.is_null() {
                 out["privacy"] = Value::Null;
             }
         } else {

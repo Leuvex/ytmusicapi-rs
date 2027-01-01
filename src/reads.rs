@@ -114,6 +114,10 @@ impl YTMusic {
         *lock_or_reset(&self.reads.stats)
     }
 
+    pub(crate) fn verification_attempts(&self) -> u8 {
+        self.reads.policy.max_attempts
+    }
+
     pub(crate) fn batch_parallelism(&self) -> usize {
         self.reads.policy.parallelism.clamp(1, 8)
     }
@@ -224,7 +228,7 @@ impl YTMusic {
                     stats.retries += 1;
                 }
             }
-            let response = req.timeout(remaining).send().await;
+            let response = crate::http::execute(req.timeout(remaining), attempt > 1).await;
             let mut delay = None;
             if let Ok(res) = &response {
                 let status = res.status().as_u16();

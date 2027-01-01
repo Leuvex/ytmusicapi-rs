@@ -384,11 +384,12 @@ pub(crate) fn flat(v: &Value) -> Result<Track> {
 }
 
 pub(crate) fn episode_date(subtitle: &Value) -> Option<String> {
-    let mut date = text(subtitle)?;
-    if let Some(end) = date.find(" • ") {
-        date.truncate(end);
-    }
-    Some(date)
+    let label = text(subtitle)?;
+    label
+        .split('•')
+        .map(str::trim)
+        .find(|part| !part.is_empty() && views(part).is_none())
+        .map(str::to_owned)
 }
 
 pub(crate) fn episode_duration(field: &Value) -> Option<String> {

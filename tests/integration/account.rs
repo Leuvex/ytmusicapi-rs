@@ -1681,3 +1681,234 @@ async fn account_fields_accept_split_and_simple_text() {
     ));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn verification_rechecks_a_stale_upload_listing_without_deleting_twice() {
+    let mut song = track("Uploaded");
+    song["musicResponsiveListItemRenderer"]["menu"] = json!({"menuRenderer":{"items":[
+        {"menuNavigationItemRenderer":{"navigationEndpoint":{"confirmDialogEndpoint":{"content":{"confirmDialogRenderer":{
+            "confirmButton":{"buttonRenderer":{"command":{"musicDeletePrivatelyOwnedEntityCommand":{"entityId":"track"}}}}
+        }}}}}}
+    ]}});
+    let old = sections(json!([{"musicShelfRenderer":{"contents":[song]}}])).to_string();
+    let empty = sections(json!([{"musicShelfRenderer":{"contents":[]}}])).to_string();
+    let (yt, server) = signed(&["{}", &old, &empty, "{}", &old, &old, "{}", "{}"]).await;
+    let yt = yt
+        .with_read_policy(ytmusicapi::ReadPolicy {
+            max_attempts: 2,
+            ..Default::default()
+        })
+        .unwrap();
+    yt.delete_upload_entity("track").await.unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.delete_upload_entity("track").await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    let calls = server.await.unwrap();
+    let writes: Vec<_> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, (url, _))| url.contains("delete_privately_owned_entity"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(writes, [0, 3, 6]);
+    assert_eq!(calls.len(), 8);
+}
+
+#[tokio::test]
+async fn last_upload_needs_an_independent_empty_collection_after_a_notice() {
+    let notice = sections(
+        json!([{"musicNotifierShelfRenderer":{"title":{"runs":[{"text":"No uploads"}]}}}]),
+    )
+    .to_string();
+    let empty = sections(json!([{"gridRenderer":{"items":[]}}])).to_string();
+    let nonempty=sections(json!([{"gridRenderer":{"items":[{"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"album"}}}}]}}])).to_string();
+    let unrelated =
+        sections(json!([{"messageRenderer":{"text":{"simpleText":"Retry"}}}])).to_string();
+    let (yt, server) = signed(&[
+        "{}", &notice, &empty, "{}", &notice, &nonempty, "{}", &unrelated,
+    ])
+    .await;
+    yt.delete_upload_entity("track").await.unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.delete_upload_entity("track").await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 8);
+    assert_eq!(
+        calls[1].1["browseId"],
+        "FEmusic_library_privately_owned_tracks"
+    );
+    assert_eq!(
+        calls[2].1["browseId"],
+        "FEmusic_library_privately_owned_releases"
+    );
+}
+
+#[cfg(feature = "diagnostics")]
+#[tokio::test]
+async fn upload_verification_explains_bad_pages_without_exposing_values() {
+    use ytmusicapi::{HTTP_EVENTS, HttpEvent};
+    thread_local! {static EVENTS: std::cell::RefCell<Vec<HttpEvent>> = const {std::cell::RefCell::new(vec![])};}
+    let missing_id =
+        sections(json!([{"musicShelfRenderer":{"contents":[track("private title")]}}])).to_string();
+    let (yt, server) = signed(&["{}", &missing_id]).await;
+    let result = HTTP_EVENTS
+        .scope(
+            |e| EVENTS.with_borrow_mut(|v| v.push(e)),
+            yt.delete_upload_entity("private-id"),
+        )
+        .await;
+    assert!(matches!(result, Err(Error::UnknownOutcome)));
+    assert_eq!(server.await.unwrap().len(), 2);
+    let trace = format!("{:?}", EVENTS.take());
+    assert!(!trace.contains("private-id") && !trace.contains("private title"));
+    assert!(trace.contains("upload.entityId"));
+}
+
+#[tokio::test]
+async fn live_regression_new_episodes_accepts_playlist_rows_but_not_missing_content() {
+    let page = |rows: Value| {
+        json!({"contents":{"twoColumnBrowseResultsRenderer":{
+        "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+            {"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"New episodes"}]}}}
+        ]}}}}],
+        "secondaryContents":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":rows}}]}}
+    }}}).to_string()
+    };
+    let first = page(json!([track("One"), more_rows("next")]));
+    let last = appended(json!([track("Two")]));
+    let broken = page(json!([{"messageRenderer":{}}]));
+    let (yt, server) = signed(&[&first, &last, &broken]).await;
+    let feed = yt.get_episodes_playlist(None).await.unwrap();
+    assert_eq!(feed.title, "New episodes");
+    assert_eq!(
+        feed.episodes
+            .iter()
+            .filter_map(|e| e.title.as_deref())
+            .collect::<Vec<_>>(),
+        ["One", "Two"]
+    );
+    assert!(matches!(
+        yt.get_episodes_playlist(None).await,
+        Err(Error::Format(_))
+    ));
+    let calls = server.await.unwrap();
+    assert_eq!(calls[0].1["browseId"], "VLRDPN");
+    assert_eq!(calls[1].1["continuation"], "next");
+}
+
+#[tokio::test]
+async fn live_regression_empty_upload_views_require_independent_evidence() {
+    let msg = json!({"messageRenderer":{"text":{"runs":[{"text":"No uploads"}]}}});
+    let nested = sections(json!([{"itemSectionRenderer":{"contents":[msg]}}])).to_string();
+    let notice =
+        sections(json!([{"musicNotifierShelfRenderer":{"title":{"simpleText":"No uploads"}}}]))
+            .to_string();
+    let grid = sections(json!([{"gridRenderer":{"items":[]}}])).to_string();
+    let retry = sections(json!([{"musicNotifierShelfRenderer":{"title":{"simpleText":"Retry"}}}]))
+        .to_string();
+    let more = sections(json!([{"itemSectionRenderer":{"contents":[msg,more_rows("token")]}}]))
+        .to_string();
+    let (yt, server) = signed(&[
+        "{}", &nested, &grid, "{}", &nested, &notice, "{}", &notice, &retry, "{}", &more,
+    ])
+    .await;
+    yt.delete_upload_entity("last").await.unwrap();
+    yt.delete_upload_entity("last").await.unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.delete_upload_entity("last").await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 11);
+    for i in [2, 5, 8] {
+        assert_eq!(
+            calls[i].1["browseId"],
+            "FEmusic_library_privately_owned_releases"
+        );
+    }
+}
+
+#[tokio::test]
+async fn last_upload_rejects_mixed_notice_and_incomplete_page() {
+    let msg = json!({"messageRenderer":{"text":{"simpleText":"No uploads"}}});
+    let mixed=sections(json!([{"itemSectionRenderer":{"contents":[msg]},"musicShelfRenderer":{"contents":[track("Song")]}}])).to_string();
+    let grid = sections(json!([{"gridRenderer":{"items":[]}}])).to_string();
+    let (yt, server) = signed(&["{}", &mixed, &grid]).await;
+    assert!(matches!(
+        yt.delete_upload_entity("track").await,
+        Err(Error::UnknownOutcome)
+    ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn last_upload_matches_empty_messages_to_the_verified_view() {
+    let message = |text: &str| {
+        sections(json!([{"messageRenderer":{"text":{"runs":[{"text":text}]}}}])).to_string()
+    };
+    let songs = message("You haven’t uploaded any songs yet.");
+    let albums = message("You haven't uploaded any albums yet.");
+    let retry = message("You haven't uploaded any songs yet. Try again.");
+    let (yt, server) = signed(&["{}", &songs, &albums, "{}", &songs, &songs, "{}", &retry]).await;
+    yt.delete_upload_entity("last").await.unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            yt.delete_upload_entity("last").await,
+            Err(Error::UnknownOutcome)
+        ));
+    }
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 8);
+    for i in [2, 5] {
+        assert_eq!(
+            calls[i].1["browseId"],
+            "FEmusic_library_privately_owned_releases"
+        );
+    }
+}
+
+#[tokio::test]
+async fn last_upload_never_accepts_an_album_message_for_the_tracks_tab() {
+    let wrong = sections(json!([{"messageRenderer":{"text":{"simpleText":"No uploaded albums"}}}]))
+        .to_string();
+    let grid = sections(json!([{"gridRenderer":{"items":[]}}])).to_string();
+    let (yt, server) = signed(&["{}", &wrong, &grid]).await;
+    assert!(matches!(
+        yt.delete_upload_entity("last").await,
+        Err(Error::UnknownOutcome)
+    ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn last_upload_rejects_a_retry_banner_alongside_an_empty_shelf() {
+    let mixed=sections(json!([{"messageRenderer":{"text":{"simpleText":"Retry"}}},{"musicShelfRenderer":{"contents":[]}}])).to_string();
+    let (yt, server) = signed(&["{}", &mixed]).await;
+    assert!(matches!(
+        yt.delete_upload_entity("last").await,
+        Err(Error::UnknownOutcome)
+    ));
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn generic_upload_prompts_need_an_actual_empty_grid() {
+    let prompt = sections(json!([{"messageRenderer":{"text":"Upload music"}}])).to_string();
+    let grid = sections(json!([{"gridRenderer":{"items":[]}}])).to_string();
+    let (yt, server) = signed(&["{}", &prompt, &grid, "{}", &prompt, &prompt]).await;
+    yt.delete_upload_entity("last").await.unwrap();
+    assert!(matches!(
+        yt.delete_upload_entity("last").await,
+        Err(Error::UnknownOutcome)
+    ));
+    assert_eq!(server.await.unwrap().len(), 6);
+}

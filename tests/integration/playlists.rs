@@ -602,6 +602,76 @@ async fn playlist_limit_starts_after_first_page_and_keeps_last_page_whole() {
 }
 
 #[tokio::test]
+async fn choice_actions_must_target_the_exact_playlist_and_video() {
+    let offered = json!({
+        "playlistId":"PLcopy", "title":{"simpleText":"copy"}, "containsSelectedVideos":"ALL",
+        "addToPlaylistServiceEndpoint":{"playlistEditEndpoint":{
+            "playlistId":"PLcopy","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"track"}]}},
+        "removeFromPlaylistServiceEndpoint":{"playlistEditEndpoint":{
+            "playlistId":"PLcopy","actions":[{"action":"ACTION_REMOVE_VIDEO_BY_VIDEO_ID","removedVideoId":"track"}]}}
+    });
+    let mut rows = vec![offered.clone()];
+    for (path, value) in [
+        (
+            "/addToPlaylistServiceEndpoint/playlistEditEndpoint/playlistId",
+            json!("PLother"),
+        ),
+        (
+            "/removeFromPlaylistServiceEndpoint/playlistEditEndpoint/actions/0/removedVideoId",
+            json!("other"),
+        ),
+        (
+            "/removeFromPlaylistServiceEndpoint/playlistEditEndpoint/actions/0/action",
+            json!("ACTION_ADD_VIDEO"),
+        ),
+        ("/addToPlaylistServiceEndpoint", json!({})),
+    ] {
+        let mut row = offered.clone();
+        *row.pointer_mut(path).unwrap() = value;
+        rows.push(row);
+    }
+    for flags in [
+        json!({"canEdit":false}),
+        json!({"isEditable":false,"canEdit":true}),
+        json!({"isEditable":true,"canEdit":false}),
+        json!({"isEditable":"unknown"}),
+        json!({"isDisabled":true}),
+    ] {
+        let mut row = offered.clone();
+        row.as_object_mut()
+            .unwrap()
+            .extend(flags.as_object().unwrap().clone());
+        rows.push(row);
+    }
+    let options = rows
+        .into_iter()
+        .map(|o| json!({"playlistAddToOptionRenderer":o}))
+        .collect::<Vec<_>>();
+    let response = json!({"addToPlaylistRenderer":{"playlists":options}}).to_string();
+    let (yt, server) = signed(&[&response]).await;
+    let choices = yt.get_playlist_choices("track").await.unwrap();
+    assert_eq!(
+        choices.iter().map(|c| c.is_editable).collect::<Vec<_>>(),
+        [
+            Some(true),
+            None,
+            None,
+            None,
+            None,
+            Some(false),
+            Some(false),
+            Some(false),
+            None,
+            None
+        ]
+    );
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains("playlist/get_add_to_playlist?"));
+    assert!(calls[0].1.get("actions").is_none());
+}
+
+#[tokio::test]
 async fn playlist_choices_keep_duplicates_and_only_report_explicit_flags() {
     let own = json!({"playlistAddToOptionRenderer":{
         "playlistId":"PLown","title":{"simpleText":"Shared title"},
@@ -1419,4 +1489,109 @@ async fn read_only_header_does_not_imply_public_visibility() {
         );
     }
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn live_regression_shared_playlist_without_a_play_button_uses_its_own_shelf() {
+    let page = |target: &str| {
+        json!({"contents":{"twoColumnBrowseResultsRenderer":{
+            "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+                {"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Copy"}]}}}
+            ]}}}}],
+            "secondaryContents":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{
+                "targetId":target,"contents":[track("Song")]
+            }}]}}
+        }}})
+        .to_string()
+    };
+    let (yt, server) = signed(&[&page("PLcopy"), &page("PLother")]).await;
+    let p = yt
+        .get_playlist("VLPLcopy", Default::default())
+        .await
+        .unwrap();
+    assert_eq!(p.playlist_id.as_deref(), Some("PLcopy"));
+    assert_eq!(p.owned, Some(false));
+    assert_eq!(p.tracks.len(), 1);
+    let other = yt.get_playlist("PLcopy", Default::default()).await.unwrap();
+    assert_ne!(other.playlist_id.as_deref(), Some("PLcopy"));
+    server.await.unwrap();
+}
+
+#[cfg(feature = "diagnostics")]
+#[tokio::test]
+async fn rejected_invitation_reports_safe_categories_and_is_never_replayed() {
+    use ytmusicapi::{HTTP_EVENTS, HttpEvent};
+    thread_local! {static EVENTS: std::cell::RefCell<Vec<HttpEvent>> = const {std::cell::RefCell::new(vec![])};}
+    let (yt, server) = signed(&[r#"400:{"error":{"code":400,"status":"FAILED_PRECONDITION","message":"private-text","errors":[{"reason":"playlistForbidden"},{"reason":"private-field"}],"details":[{"reason":"private-data"}]}}"#]).await;
+    let result = HTTP_EVENTS
+        .scope(
+            |e| EVENTS.with_borrow_mut(|events| events.push(e)),
+            yt.edit_playlist(
+                "PLprivate",
+                EditPlaylist {
+                    collaboration: Some(true),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Http(400))));
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1["actions"],
+        json!([{"action":"ACTION_CREATE_COLLABORATION_INVITE_LINK"}])
+    );
+    let events = EVENTS.take();
+    let debug = format!("{events:?}");
+    assert!(!debug.contains("private"));
+    assert!(debug.contains("FAILED_PRECONDITION") && debug.contains("playlistForbidden"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,HttpEvent::Received{bytes,..} if *bytes>0))
+    );
+}
+
+#[tokio::test]
+async fn playlist_choices_distinguish_first_playlist_prompt_from_a_damaged_menu() {
+    let menu = json!({
+        "title":{"simpleText":"Add to playlist"},
+        "emptyState":{"messageRenderer":{"text":{"runs":[{"text":"You haven't created any playlists"}]}}},
+        "button":{"createPlaylistEndpoint":{"videoIds":["v"]}}
+    });
+    let response =
+        |m: &serde_json::Value| json!({"contents":{"addToPlaylistRenderer":m}}).to_string();
+    let valid = response(&menu);
+    let mut broken = Vec::new();
+    for (key, bad) in [
+        ("playlists", json!(null)),
+        ("playlists", json!("invalid")),
+        (
+            "emptyState",
+            json!({"messageRenderer":{"text":{"simpleText":"Try again"}}}),
+        ),
+        ("button", json!({})),
+        (
+            "button",
+            json!({"createPlaylistEndpoint":{"videoIds":["other"]}}),
+        ),
+        ("other", json!({"playlistAddToOptionRenderer":{}})),
+        ("alertRenderer", json!({"type":"ERROR"})),
+    ] {
+        let mut m = menu.clone();
+        m[key] = bad;
+        broken.push(response(&m));
+    }
+    let mut bodies = vec![valid.as_str()];
+    bodies.extend(broken.iter().map(String::as_str));
+    let (yt, server) = signed(&bodies).await;
+    assert!(yt.get_playlist_choices("v").await.unwrap().is_empty());
+    for _ in broken {
+        assert!(matches!(
+            yt.get_playlist_choices("v").await,
+            Err(Error::Format("playlist.choices"))
+        ));
+    }
+    assert_eq!(server.await.unwrap().len(), 8);
 }

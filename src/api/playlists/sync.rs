@@ -132,6 +132,17 @@ impl YTMusic {
     }
 
     async fn snapshot(&self, id: &str, editable: bool) -> Result<Playlist> {
+        let page = self.read_snapshot(id, editable).await?;
+        if page
+            .track_count
+            .is_some_and(|n| n != page.tracks.len() as u64)
+        {
+            return Err(Error::Format("playlist.incomplete"));
+        }
+        Ok(page)
+    }
+
+    async fn read_snapshot(&self, id: &str, editable: bool) -> Result<Playlist> {
         let (mut page, pager) = self
             .playlist_pages(
                 id,
@@ -143,12 +154,6 @@ impl YTMusic {
             )
             .await?;
         page.tracks = pager.items;
-        if page
-            .track_count
-            .is_some_and(|n| n != page.tracks.len() as u64)
-        {
-            return Err(Error::Format("playlist.incomplete"));
-        }
         if editable && page.owned != Some(true) {
             return Err(Error::Invalid("owned playlist required"));
         }
@@ -156,23 +161,47 @@ impl YTMusic {
         Ok(page)
     }
 
-    // After a successful edit the first reads can still show the exact old snapshot.
-    // Never repeat the write or wait through a conflicting edit.
+    // Only repeat reads. Block further writes while the outcome is uncertain.
     async fn updated_entries(
         &self,
         id: &str,
         before: &[PlaylistEntry],
+        expected_len: usize,
     ) -> Result<Vec<PlaylistEntry>> {
+        let mut lagging = None;
         for delay in [0, 500, 1500] {
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
             let page = self
-                .snapshot(id, true)
+                .read_snapshot(id, true)
                 .await
                 .map_err(|_| Error::UnknownOutcome)?;
             let current = entries(&page.tracks).map_err(|_| Error::UnknownOutcome)?;
+            // A stale read can return the original rows between two views of the edit.
+            // Keep the candidate until its entries and count agree in the same response.
+            if current == before
+                && page
+                    .track_count
+                    .is_some_and(|n| n == before.len() as u64 || n == expected_len as u64)
+            {
+                continue;
+            }
+            if lagging.as_ref().is_some_and(|seen| seen != &current) {
+                return Err(Error::UnknownOutcome);
+            }
+            // Header and rows can reflect the same edit at different times.
+            if page.track_count.is_some_and(|n| n != current.len() as u64) {
+                if page.track_count == Some(before.len() as u64) && current.len() == expected_len {
+                    lagging = Some(current);
+                    continue;
+                }
+                return Err(Error::UnknownOutcome);
+            }
             if current != before {
+                if lagging.is_some() && page.track_count.is_none() {
+                    return Err(Error::UnknownOutcome);
+                }
                 return Ok(current);
             }
         }
@@ -247,7 +276,9 @@ impl YTMusic {
             }
             return Err(err);
         }
-        let current = self.updated_entries(id, before).await?;
+        let current = self
+            .updated_entries(id, before, expected.len() + added.len())
+            .await?;
         if current.len() != expected.len() + added.len() {
             return Err(Error::UnknownOutcome);
         }
@@ -389,6 +420,8 @@ impl YTMusic {
     }
 
     /// Removes only supplied duplicate occurrences. Never removes a first occurrence.
+    /// If the count lags behind the rows, only reads are repeated. The original
+    /// entries may reappear while waiting for the confirmed result.
     pub async fn remove_playlist_duplicates(
         &self,
         id: &str,

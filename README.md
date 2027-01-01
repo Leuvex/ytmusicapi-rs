@@ -9,7 +9,7 @@
   <a href="https://leuvex.github.io/ytmusicapi-rs/en/changelog"><img src=".github/readme/version.svg" alt="Library version"></a>
   <a href="Cargo.toml"><img src=".github/readme/rust.svg" alt="Rust edition 2024"></a>
   <a href="LICENSE"><img src=".github/readme/mit.svg" alt="MIT license"></a>
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53031397467"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml?query=branch%3Amain"><img src="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/rust.yml/badge.svg?branch=main" alt="Rust checks"></a>
 </p>
 
 <p align="center">
@@ -17,8 +17,8 @@
   <img src=".github/readme/linux.svg" width="20" height="20" alt="">&nbsp;Linux &nbsp;·&nbsp;
   <img src=".github/readme/windows.svg" width="18" height="18" alt="">&nbsp;Windows &nbsp;·&nbsp;
   <img src=".github/readme/macos.svg" width="19" height="19" alt="" title="macOS Intel and Apple silicon">&nbsp;macOS &nbsp;·&nbsp;
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53033545028"><img src=".github/readme/android.svg" width="23" height="23" alt="" title="ARM64 build, x86_64 emulator">&nbsp;Android Emulator</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/runs/53033545028"><img src=".github/readme/ios.svg" width="19" height="19" alt="" title="ARM64 build and simulator">&nbsp;iOS Simulator</a> &nbsp;|&nbsp;
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/mobile.yml?query=branch%3Amain"><img src=".github/readme/android.svg" width="23" height="23" alt="" title="ARM64 build, x86_64 emulator">&nbsp;Android Emulator</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Leuvex/ytmusicapi-rs/actions/workflows/mobile.yml?query=branch%3Amain"><img src=".github/readme/ios.svg" width="19" height="19" alt="" title="ARM64 build and simulator">&nbsp;iOS Simulator</a> &nbsp;|&nbsp;
   <a href="https://github.com/Leuvex/ytmusicapi-rs/actions">View checks ↗</a>
 </p>
 
@@ -51,17 +51,19 @@ Add the crates.io package and Tokio to your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-ytmusic-client = "1.4.2"
+ytmusic-client = "1.5.0"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
 To use the Git tag instead, replace the `ytmusic-client` line with:
 
 ```toml
-ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.4.2" }
+ytmusic-client = { git = "https://github.com/Leuvex/ytmusicapi-rs.git", tag = "v1.5.0" }
 ```
 
 For a local checkout next to your app, use `ytmusic-client = { path = "../ytmusicapi-rs" }`.
+
+**Optional HTTP diagnostics:** enable `ytmusic-client = { version = "1.5.0", features = ["diagnostics"] }` to [observe requests and retries](https://leuvex.github.io/ytmusicapi-rs/en/api/read-stats) in a Tokio task. The observer receives metadata only. No observer is installed by default.
 
 **Android:** [set up the platform certificate verifier](https://docs.rs/rustls-platform-verifier/0.7.1/rustls_platform_verifier/#android) before making HTTPS requests. See [what the mobile tests cover](https://leuvex.github.io/ytmusicapi-rs/en/guide/architecture).
 

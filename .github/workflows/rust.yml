@@ -24,9 +24,10 @@ jobs:
         with:
           arguments: --locked --all-features
           command: check advisories bans licenses sources
-      - run: cargo clippy --release --locked --offline --all-targets -- -D warnings
+      - run: cargo clippy --release --locked --offline --all-targets --all-features -- -D warnings
       - run: cargo test --release --locked --offline
-      - run: cargo doc --release --locked --offline --no-deps
+      - run: cargo test --release --locked --offline --features diagnostics
+      - run: cargo doc --release --locked --offline --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
 

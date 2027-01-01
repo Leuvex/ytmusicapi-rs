@@ -30,6 +30,14 @@ pub enum UploadResult {
     Rejected(reqwest::Response),
 }
 
+fn unconfirmed(issue: &'static str) -> Error {
+    #[cfg(feature = "diagnostics")]
+    let _ = crate::HTTP_EVENTS
+        .try_with(|emit| emit(crate::HttpEvent::UploadVerificationFailed { issue }));
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = issue;
+    Error::UnknownOutcome
+}
 fn deletion_notice(response: &Value) -> bool {
     let actions = list(&response["actions"]);
     response.get("status").is_none()
@@ -148,6 +156,9 @@ impl YTMusic {
     /// Deletes an uploaded track by entity ID or an album by browse ID. Deleting an album removes
     /// all its tracks from the account. Local files are unaffected. Check the collection
     /// afterwards. A notification without a status may require reading the upload collection.
+    /// A track collection replaced by a notifier requires an independently verified empty
+    /// releases view. A complete listing still containing the ID is rechecked up to the read policy's
+    /// attempt limit (one by default). The deletion is sent once.
     /// If removal cannot be verified, the method returns [`Error::UnknownOutcome`].
     pub async fn delete_upload_entity(&self, id: &str) -> Result<()> {
         let entity = id
@@ -167,49 +178,77 @@ impl YTMusic {
             }
             // Neither an empty acknowledgement nor a toast proves the item is gone.
             None if metadata_only(&result) || deletion_notice(&result) => {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                // Normal listing skips placeholders. For verification every row must have an ID.
-                let keys = if entity == id {
-                    self.library(
-                        TRACKS,
-                        Collection::VerifyUploadTracks,
-                        None,
-                        None,
-                        false,
-                        |rows| {
-                            rows.iter()
-                                .map(|row| upload_id(&row[ROW]).map(str::to_owned))
-                                .collect()
-                        },
-                    )
-                    .await
-                } else {
-                    self.library(
-                        RELEASES,
-                        Collection::VerifyUploadAlbums,
-                        None,
-                        None,
-                        false,
-                        |rows| {
-                            rows.iter()
-                                .map(|row| {
-                                    tile_browse_id(&row[TILE])
-                                        .filter(|id| !id.chars().any(char::is_whitespace))
-                                        .map(str::to_owned)
-                                        .ok_or(Error::Format("artist.album.browseId"))
-                                })
-                                .collect()
-                        },
-                    )
-                    .await
-                };
-                if !keys.is_ok_and(|keys| keys.iter().all(|key| key != id && key != entity)) {
-                    return Err(Error::UnknownOutcome);
+                // Retry only a complete listing which still contains the ID. Never resend deletion.
+                for attempt in 1..=self.verification_attempts() {
+                    tokio::time::sleep(std::time::Duration::from_secs(attempt.into())).await;
+                    let keys = match self.upload_keys(entity == id).await {
+                        Ok(keys) => keys,
+                        // Check the independent releases view. Two generic notices prove nothing.
+                        Err(Error::Format(reason @ ("upload.notice" | "upload.emptyNotice")))
+                            if entity == id =>
+                        {
+                            return match self.upload_keys(false).await {
+                                Ok(albums) if albums.is_empty() => Ok(()),
+                                Err(Error::Format("upload.emptyNotice"))
+                                    if reason == "upload.emptyNotice" =>
+                                {
+                                    Ok(())
+                                }
+                                Ok(_) => Err(unconfirmed("upload.albumsPresent")),
+                                Err(Error::Format(field)) => Err(unconfirmed(field)),
+                                Err(_) => Err(unconfirmed("upload.albumsRead")),
+                            };
+                        }
+                        Err(Error::Format(field)) => return Err(unconfirmed(field)),
+                        Err(_) => return Err(unconfirmed("upload.read")),
+                    };
+                    if keys.iter().all(|key| key != id && key != entity) {
+                        return Ok(());
+                    }
                 }
+                return Err(unconfirmed("upload.stillPresent"));
             }
-            _ => return Err(Error::UnknownOutcome),
+            _ => return Err(unconfirmed("upload.acknowledgement")),
         }
         Ok(())
+    }
+
+    async fn upload_keys(&self, tracks: bool) -> Result<Vec<String>> {
+        // Normal listing skips placeholders. For verification every row must have an ID.
+        if tracks {
+            self.library(
+                TRACKS,
+                Collection::VerifyUploadTracks,
+                None,
+                None,
+                false,
+                |rows| {
+                    rows.iter()
+                        .map(|row| upload_id(&row[ROW]).map(str::to_owned))
+                        .collect()
+                },
+            )
+            .await
+        } else {
+            self.library(
+                RELEASES,
+                Collection::VerifyUploadAlbums,
+                None,
+                None,
+                false,
+                |rows| {
+                    rows.iter()
+                        .map(|row| {
+                            tile_browse_id(&row[TILE])
+                                .filter(|id| !id.chars().any(char::is_whitespace))
+                                .map(str::to_owned)
+                                .ok_or(Error::Format("artist.album.browseId"))
+                        })
+                        .collect()
+                },
+            )
+            .await
+        }
     }
 
     /// Uploads a file and returns its HTTP outcome without the response object.

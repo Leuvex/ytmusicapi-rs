@@ -199,3 +199,28 @@ async fn episode_and_show_metadata_accept_split_and_simple_text() {
     }
     assert_eq!(server.await.unwrap().len(), 5);
 }
+
+#[tokio::test]
+async fn episode_date_skips_views_and_keeps_a_split_publication_date() {
+    let page=json!({"contents":{"twoColumnBrowseResultsRenderer":{
+        "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+            {"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Show"}]}}}
+        ]}}}}],
+        "secondaryContents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[
+            {"musicMultiRowListItemRenderer":{"title":{"simpleText":"One"},"subtitle":{"runs":[
+                {"text":"12K views"},{"text":" • "},{"text":"2d "},{"text":"ago"},{"text":" • "},{"text":"Show"}]}}},
+            {"musicMultiRowListItemRenderer":{"title":{"simpleText":"Two"},"subtitle":{"simpleText":"1 view"}}},
+            {"musicMultiRowListItemRenderer":{"title":{"simpleText":"Three"},"subtitle":{"simpleText":"Yesterday • 5 views"}}}
+        ]}}]}}
+    }}}).to_string();
+    let (yt, server) = mock(&[&page]).await;
+    let show = yt.get_podcast("PL", Some(3)).await.unwrap();
+    assert_eq!(
+        show.episodes
+            .iter()
+            .map(|e| e.date.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("2d ago"), None, Some("Yesterday")]
+    );
+    server.await.unwrap();
+}
